@@ -1,2 +1,65 @@
-# beamng-framewarp
-One-click installer that adds NVIDIA Reflex 2 Frame Warp to BeamNG.drive
+# Frame Warp for BeamNG
+
+An unofficial community mod. One Windows installer adds DLSS 5 and Reflex 2 Frame Warp to BeamNG.drive, plus an in-game panel to change both live.
+
+Not affiliated with or endorsed by NVIDIA or BeamNG GmbH. NVIDIA, GeForce RTX, DLSS and Reflex are trademarks of NVIDIA Corporation.
+
+## For players
+
+1. Close BeamNG.drive.
+2. Download `FrameWarp-for-BeamNG-Setup.exe` from the Releases page and run it. Windows SmartScreen may warn because the file isn't code-signed: click More info, then Run anyway.
+3. Click Install. If you don't own THE FINALS, scan the QR code with the Steam app so the installer can fetch NVIDIA's Frame Warp file (THE FINALS itself isn't installed).
+4. Start BeamNG and press **F3** for the panel. Pick Balanced, then calibrate once with **F9**.
+
+| Key | Does |
+| --- | --- |
+| F3 | Open or close the Frame Warp panel |
+| F4 | Turn Frame Warp on or off |
+| F9 | Calibrate: press, turn one full circle with the mouse, press again |
+| Shift+F3 | ReShade menu |
+
+To remove everything, run the installer again and click Uninstall. Files it replaced are restored from `.framewarp-backup` copies.
+
+Single-player only. Don't use it on BeamMP or any server with anti-cheat.
+
+### What you need
+
+- Windows 10 or 11, 64-bit, NVIDIA GeForce RTX card, recent driver
+- BeamNG.drive on Steam, DirectX 12
+- DLSS 5 (optional): ZipNativeDLSS by Zip, downloaded from Zip's page; an RTX 50 card. Frame generation 3x to 6x needs RTX 50.
+
+## What's in this repository
+
+| Folder | What it is |
+| --- | --- |
+| `installer/` | The Windows installer (C#, .NET Framework 4.8, WinForms) |
+| `hub/` | `FrameWarpHub.addon64`, a ReShade add-on that lets the in-game panel change Reflex2Warp settings live |
+| `bridge/` | The BeamNG mod: the F3 panel (UI app, with an ImGui fallback) and its Lua extension |
+| `website/` | The download page |
+| `dist/` | Built files |
+
+### How the live panel works
+
+- **DLSS 5 options** are BeamNG settings that ZipNativeDLSS reads, so the panel sets them with `settings.setValue` and they apply at once.
+- **Frame Warp options** live inside Reflex2Warp. The panel writes `settings/framewarp/fw_request.json` in the BeamNG user folder. The hub add-on reads it, finds Reflex2Warp's settings block in memory (checked against two known layouts and validated field by field), changes the value on the render thread, and also saves it to `Reflex2Warp.ini`. If it can't find the block safely it only saves to the ini, and the panel says the change applies after a restart.
+- The hub writes `settings/framewarp/fw_status.json` four times a second (frame rate, what's installed, current values) for the panel to show.
+
+### Building
+
+- Hub: `sh hub/build.sh` (MinGW-w64 posix, C++17; needs ReShade's `include` and Dear ImGui headers in `hub/third_party`).
+- Bridge mod: zip the contents of `bridge/` to `dist/framewarp_bridge.zip`.
+- Installer: `dotnet build installer -c Release` (works on Windows or Linux with the .NET 8 SDK; it embeds the hub and the bridge zip).
+
+## Where the NVIDIA files come from
+
+None are included here or in the installer.
+
+- `nvngx_latewarp.dll` (Frame Warp runtime) is copied from the player's own THE FINALS install, or downloaded from Steam with the player's own account using DepotDownloader.
+- DLSS 5 comes from ZipNativeDLSS, which each player downloads from Zip.
+
+## Credits
+
+- [Reflex2Warp](https://github.com/JeanueOW/reflex2warp) by JeanueOW (MIT)
+- ZipNativeDLSS by Zip — [Ko-fi](https://ko-fi.com/zipkiev), [Patreon](https://www.patreon.com/c/ZipKiev)
+- [ReShade](https://reshade.me) by crosire
+- [DepotDownloader](https://github.com/SteamRE/DepotDownloader) by SteamRE

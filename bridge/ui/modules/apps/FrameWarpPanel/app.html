@@ -1,0 +1,207 @@
+<div class="fwp">
+  <style>
+    .fwp { font-family: "Segoe UI", Roboto, Arial, sans-serif; color: #e8e8e8; width: 100%; height: 100%; position: relative;
+      user-select: none; font-size: 13px; }
+    .fwp * { box-sizing: border-box; }
+    .fwp .pill { position: absolute; top: 0; left: 0; display: inline-flex; align-items: center; gap: 8px; padding: 6px 12px 6px 10px;
+      background: rgba(16,17,19,.92); border: 1px solid #2a2d31; border-left: 3px solid #76b900; border-radius: 4px; cursor: pointer;
+      font-size: 12px; letter-spacing: .06em; }
+    .fwp .pill:hover { border-color: #76b900; }
+    .fwp .dot { width: 8px; height: 8px; border-radius: 50%; background: #5b5f66; }
+    .fwp .dot.on { background: #76b900; box-shadow: 0 0 8px #76b900; }
+    .fwp .card { position: absolute; inset: 0; display: flex; flex-direction: column; background: rgba(14,15,17,.96);
+      border: 1px solid #2a2d31; border-radius: 6px; overflow: hidden; box-shadow: 0 12px 40px rgba(0,0,0,.55); }
+    .fwp .head { display: flex; align-items: center; gap: 10px; padding: 12px 14px; border-bottom: 1px solid #23262a;
+      background: linear-gradient(90deg, rgba(118,185,0,.16), rgba(118,185,0,0) 60%); }
+    .fwp .brand { font-weight: 700; letter-spacing: .14em; font-size: 13px; }
+    .fwp .brand b { color: #76b900; }
+    .fwp .fps { margin-left: auto; font-variant-numeric: tabular-nums; color: #b9bdc4; font-size: 12px; }
+    .fwp .fps strong { color: #fff; font-size: 16px; font-weight: 600; margin-right: 3px; }
+    .fwp .x { margin-left: 10px; cursor: pointer; color: #8b9098; font-size: 18px; line-height: 1; padding: 0 2px; }
+    .fwp .x:hover { color: #fff; }
+    .fwp .tabs { display: flex; border-bottom: 1px solid #23262a; }
+    .fwp .tab { flex: 1; text-align: center; padding: 9px 0 8px; cursor: pointer; color: #9aa0a8; font-size: 11px; font-weight: 600;
+      letter-spacing: .12em; text-transform: uppercase; border-bottom: 2px solid transparent; }
+    .fwp .tab:hover { color: #e8e8e8; }
+    .fwp .tab.sel { color: #fff; border-bottom-color: #76b900; }
+    .fwp .body { flex: 1; overflow-y: auto; padding: 12px 14px 14px; }
+    .fwp .body::-webkit-scrollbar { width: 6px; }
+    .fwp .body::-webkit-scrollbar-thumb { background: #33373c; border-radius: 3px; }
+    .fwp .note { padding: 8px 10px; border-radius: 4px; margin-bottom: 10px; font-size: 12px; line-height: 1.4;
+      background: rgba(255,160,40,.1); border: 1px solid rgba(255,160,40,.35); color: #ffc680; }
+    .fwp .note.ok { background: rgba(118,185,0,.1); border-color: rgba(118,185,0,.4); color: #b9e36a; }
+    .fwp .note.dim { background: #17191c; border-color: #26292d; color: #9aa0a8; }
+    .fwp .presets { display: flex; gap: 6px; margin-bottom: 12px; }
+    .fwp .preset { flex: 1; padding: 8px 6px; border: 1px solid #2c3035; border-radius: 4px; cursor: pointer; background: #17191c; }
+    .fwp .preset:hover { border-color: #76b900; }
+    .fwp .preset .n { font-weight: 600; font-size: 12px; }
+    .fwp .preset .d { color: #8b9098; font-size: 10.5px; margin-top: 2px; line-height: 1.25; }
+    .fwp .label { font-size: 10.5px; font-weight: 600; letter-spacing: .14em; text-transform: uppercase; color: #7f858d; margin: 4px 0 8px; }
+    .fwp .row { padding: 8px 0; border-bottom: 1px solid #1e2124; }
+    .fwp .row:last-child { border-bottom: 0; }
+    .fwp .line { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+    .fwp .name { color: #e8e8e8; }
+    .fwp .val { color: #76b900; font-variant-numeric: tabular-nums; font-weight: 600; }
+    .fwp .help { color: #7f858d; font-size: 11px; margin-top: 4px; line-height: 1.35; }
+    .fwp .switch { width: 38px; height: 20px; border-radius: 10px; background: #3a3e44; position: relative; cursor: pointer; flex: none;
+      transition: background .15s; }
+    .fwp .switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%;
+      background: #d9dce0; transition: left .15s; }
+    .fwp .switch.on { background: #76b900; }
+    .fwp .switch.on::after { left: 20px; background: #fff; }
+    .fwp .seg { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 7px; }
+    .fwp .seg span { padding: 5px 10px; border: 1px solid #2c3035; border-radius: 3px; cursor: pointer; font-size: 12px; background: #17191c; }
+    .fwp .seg span:hover { border-color: #5b8f00; }
+    .fwp .seg span.sel { background: #76b900; border-color: #76b900; color: #0b0c0d; font-weight: 600; }
+    .fwp .seg span.off { opacity: .35; cursor: default; }
+    .fwp input[type=range] { -webkit-appearance: none; width: 100%; height: 4px; background: #33373c; border-radius: 2px; margin: 10px 0 2px; outline: none; }
+    .fwp input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 14px; height: 14px; border-radius: 50%; background: #76b900;
+      cursor: pointer; box-shadow: 0 0 0 3px rgba(118,185,0,.25); }
+    .fwp .btn { display: inline-block; margin-top: 12px; padding: 7px 12px; border: 1px solid #33373c; border-radius: 3px; cursor: pointer;
+      color: #b9bdc4; font-size: 12px; }
+    .fwp .btn:hover { border-color: #76b900; color: #fff; }
+    .fwp .keys { display: grid; grid-template-columns: auto 1fr; gap: 6px 12px; align-items: center; margin-bottom: 12px; }
+    .fwp kbd { display: inline-block; min-width: 34px; text-align: center; padding: 3px 7px; border: 1px solid #3a3e44; border-bottom-width: 2px;
+      border-radius: 3px; background: #1c1f22; font-family: inherit; font-size: 11.5px; color: #fff; }
+    .fwp ol { margin: 0 0 12px; padding-left: 18px; line-height: 1.5; color: #cfd2d6; }
+    .fwp ol li { margin-bottom: 5px; }
+    .fwp .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-bottom: 12px; }
+    .fwp .stat { background: #17191c; border: 1px solid #23262a; border-radius: 4px; padding: 7px 8px; }
+    .fwp .stat .k { font-size: 10px; color: #7f858d; letter-spacing: .1em; text-transform: uppercase; }
+    .fwp .stat .v { font-size: 15px; font-weight: 600; margin-top: 2px; font-variant-numeric: tabular-nums; }
+    .fwp .foot { padding: 7px 14px; border-top: 1px solid #23262a; color: #5f646b; font-size: 10.5px; }
+  </style>
+
+  <!-- Closed: a small pill that opens the panel -->
+  <div class="pill" ng-if="!st || !st.open" ng-click="open(true)" title="Open the Frame Warp panel">
+    <span class="dot" ng-class="{on: warpOn()}"></span>
+    <span>FRAME WARP</span>
+    <span ng-if="fps()" style="color:#b9bdc4">{{fps()}} fps</span>
+    <span ng-if="st" style="color:#6b7078">{{st.hub.panelKey}}</span>
+  </div>
+
+  <!-- Open -->
+  <div class="card" ng-if="st && st.open">
+    <div class="head">
+      <span class="dot" ng-class="{on: warpOn()}"></span>
+      <span class="brand">FRAME <b>WARP</b></span>
+      <span class="fps" ng-if="fps()"><strong>{{fps()}}</strong>fps</span>
+      <span class="x" ng-click="open(false)" title="Close ({{st.hub.panelKey}})">&times;</span>
+    </div>
+    <div class="tabs">
+      <div class="tab" ng-class="{sel: tab=='dlss'}" ng-click="tab='dlss'">DLSS 5</div>
+      <div class="tab" ng-class="{sel: tab=='warp'}" ng-click="tab='warp'">Frame Warp</div>
+      <div class="tab" ng-class="{sel: tab=='guide'}" ng-click="tab='guide'">Setup guide</div>
+    </div>
+
+    <div class="body">
+      <div class="note" ng-if="problem()">{{problem()}}</div>
+      <div class="note ok" ng-if="st.message">{{st.message}}</div>
+
+      <div class="presets" ng-if="tab!='guide'">
+        <div class="preset" ng-repeat="p in st.options.presets track by p.id" ng-click="preset(p.id)">
+          <div class="n">{{p.name}}</div><div class="d">{{p.desc}}</div>
+        </div>
+      </div>
+
+      <!-- DLSS 5 -->
+      <div ng-if="tab=='dlss'">
+        <div class="note dim" ng-if="!st.dlss.installed">
+          DLSS 5 (ZipNativeDLSS by Zip) isn't installed. Run the Frame Warp installer and choose <b>Add DLSS 5</b>.
+        </div>
+        <div ng-if="st.dlss.installed">
+          <div class="note" ng-if="!st.dlss.selected">Pick <b>DLSS</b> as anti-aliasing in Options &gt; Graphics to use these.</div>
+          <div class="stats" ng-if="st.native">
+            <div class="stat"><div class="k">Rendered</div><div class="v">{{st.native.renderFps ? (st.native.renderFps | number:0) : '-'}}</div></div>
+            <div class="stat"><div class="k">Shown</div><div class="v">{{st.native.outputFps ? (st.native.outputFps | number:0) : '-'}}</div></div>
+            <div class="stat"><div class="k">Frame gen</div><div class="v">{{st.native.multiplier > 1 ? st.native.multiplier + 'x' : 'Off'}}</div></div>
+          </div>
+          <div class="label">DLSS 5</div>
+          <div class="row" ng-repeat="o in st.options.dlss track by o.key" ng-if="visible('dlss', o)">
+            <div ng-if="o.kind=='bool'" class="line">
+              <span class="name">{{o.label}}</span>
+              <span class="switch" ng-class="{on: value(tab, o.key)}" ng-click="set(tab, o.key, !value(tab, o.key))"></span>
+            </div>
+            <div ng-if="o.kind=='choice'">
+              <div class="name">{{o.label}}</div>
+              <div class="seg">
+                <span ng-repeat="c in o.choices track by $index" ng-class="{sel: value(tab, o.key)===c[0], off: !choiceAllowed(o, c)}"
+                  ng-click="choiceAllowed(o, c) && set(tab, o.key, c[0])"
+                  title="{{choiceAllowed(o, c) ? '' : 'Needs an RTX 50 card'}}">{{c[1]}}</span>
+              </div>
+            </div>
+            <div ng-if="o.kind=='float' || o.kind=='int'">
+              <div class="line"><span class="name">{{o.label}}</span><span class="val">{{format(o, value(tab, o.key))}}</span></div>
+              <input type="range" fwp-range="o" fwp-group="tab">
+            </div>
+            <div class="help" ng-if="o.help">{{o.help}}</div>
+          </div>
+          <div class="btn" ng-click="resetDlss()">Reset DLSS 5 to defaults</div>
+        </div>
+      </div>
+
+      <!-- Frame Warp -->
+      <div ng-if="tab=='warp'">
+        <div class="note dim" ng-if="!problem() && !st.hub.live">
+          Changes are saved and apply when you restart the game ({{st.hub.liveReason}}).
+        </div>
+        <div class="label">Frame Warp</div>
+        <div class="row" ng-repeat="o in st.options.warp track by o.key" ng-if="visible('warp', o)">
+          <div ng-if="o.kind=='bool'" class="line">
+              <span class="name">{{o.label}}</span>
+              <span class="switch" ng-class="{on: value(tab, o.key)}" ng-click="set(tab, o.key, !value(tab, o.key))"></span>
+            </div>
+            <div ng-if="o.kind=='choice'">
+              <div class="name">{{o.label}}</div>
+              <div class="seg">
+                <span ng-repeat="c in o.choices track by $index" ng-class="{sel: value(tab, o.key)===c[0], off: !choiceAllowed(o, c)}"
+                  ng-click="choiceAllowed(o, c) && set(tab, o.key, c[0])"
+                  title="{{choiceAllowed(o, c) ? '' : 'Needs an RTX 50 card'}}">{{c[1]}}</span>
+              </div>
+            </div>
+            <div ng-if="o.kind=='float' || o.kind=='int'">
+              <div class="line"><span class="name">{{o.label}}</span><span class="val">{{format(o, value(tab, o.key))}}</span></div>
+              <input type="range" fwp-range="o" fwp-group="tab">
+            </div>
+            <div class="help" ng-if="o.help">{{o.help}}</div>
+        </div>
+        <div class="btn" ng-click="resetWarp()">Reset Frame Warp to defaults</div>
+      </div>
+
+      <!-- Setup guide -->
+      <div ng-if="tab=='guide'">
+        <div class="label">Keys</div>
+        <div class="keys">
+          <kbd>{{st.hub.panelKey}}</kbd><span>Open or close this panel</span>
+          <kbd>{{st.hub.toggleKey}}</kbd><span>Frame Warp on or off</span>
+          <kbd>{{st.hub.calibrateKey}}</kbd><span>Calibrate the mouse</span>
+          <kbd>Shift+F3</kbd><span>ReShade menu (advanced)</span>
+        </div>
+        <div class="label">First drive</div>
+        <ol>
+          <li>In Options &gt; Graphics, pick <b>DLSS</b> as anti-aliasing and run the game in <b>Borderless</b> (the installer sets both).</li>
+          <li>Load any map and switch to the driver or orbit camera you turn with the mouse.</li>
+          <li>Pick the <b>Balanced</b> preset above the DLSS 5 or Frame Warp tab.</li>
+        </ol>
+        <div class="label">Calibrate once</div>
+        <ol>
+          <li>Press <kbd>{{st.hub.calibrateKey}}</kbd>.</li>
+          <li>Turn the camera with the mouse exactly one full circle, back to where you started.</li>
+          <li>Press <kbd>{{st.hub.calibrateKey}}</kbd> again. Flick left and right: the picture should stay glued to the mouse.</li>
+        </ol>
+        <div class="help" style="margin:-4px 0 12px">Calibrate again if you change mouse DPI or BeamNG's camera sensitivity.
+          <span ng-if="st.hub.sensitivityYaw"> Current: {{st.hub.sensitivityYaw | number:4}} degrees per count.</span></div>
+        <div class="label">If something looks off</div>
+        <ol>
+          <li>Edges smear when you turn fast: raise <b>Edge fill</b>.</li>
+          <li>It still feels laggy: raise <b>Latency reduction</b>, or try <b>Lowest latency</b>.</li>
+          <li>The car wobbles in chase view: keep <b>Keep the car steady</b> on and <b>Warp chase-camera movement</b> off.</li>
+          <li>The HUD shakes: keep <b>Keep the HUD still</b> on.</li>
+          <li>Nothing changes: check the dot at the top is green; if not, run the installer again.</li>
+        </ol>
+      </div>
+    </div>
+    <div class="foot">Frame Warp for BeamNG {{st.version}} &middot; unofficial community mod &middot; single-player</div>
+  </div>
+
+</div>

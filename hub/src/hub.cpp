@@ -1,0 +1,617 @@
+// FrameWarpHub: the link between BeamNG.drive's in-game Frame Warp panel and the Reflex2Warp ReShade add-on.
+//
+// What it does, from inside the game process (it is a ReShade add-on, loaded next to reflex2warp.addon64):
+//   * Panel hotkey (F3 by default): BeamNG's UI cannot see raw keys before a binding exists, so the hub watches the key
+//     and bumps "panelSeq" in the status file. The BeamNG mod opens/closes the panel when it sees the number change.
+//   * Status: every 250 ms it writes <BeamNG user folder>/settings/framewarp/fw_status.json with what is loaded
+//     (Reflex2Warp, NVIDIA's Frame Warp runtime, DLSS), the game's presents per second and Reflex2Warp's settings.
+//   * Live settings: the panel writes settings/framewarp/fw_request.json. Reflex2Warp reads Reflex2Warp.ini only when
+//     the game starts and has no API, so the hub finds Reflex2Warp's settings block in memory (it checks the block
+//     field by field against the known layouts of Reflex2Warp v0.5.x and the next version) and changes the values on
+//     the present thread, exactly as Reflex2Warp's own ReShade panel would. It also writes them to Reflex2Warp.ini so
+//     they stay. If the layout is not recognised, it only writes the ini, and the status says "applies on restart".
+//
+// Single-player only. MIT licence (see LICENSE). The settings layout is taken from Reflex2Warp (MIT, JeanueOW).
+
+#include <windows.h>
+#include <reshade.hpp>
+
+#include <atomic>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+extern "C" __declspec(dllexport) const char* NAME = "Frame Warp Hub";
+extern "C" __declspec(dllexport) const char* DESCRIPTION =
+    "Frame Warp for BeamNG: links the in-game Frame Warp panel (F3) to Reflex2Warp and reports its status.";
+
+namespace {
+
+constexpr const char* kHubVersion = "3.0.0";
+
+// ------------------------------------------------------------------------------------------------
+// Reflex2Warp settings layouts
+// ------------------------------------------------------------------------------------------------
+enum class T { B, I, F };  // bool, int, float
+struct Field { const char* key; T type; };
+
+// Reflex2Warp v0.5.x (released 2026-12-14), in declaration order. Fields without an ini key are debug-only.
+const Field kLayoutV05[] = {
+    {"Enabled", T::B}, {"ToggleKey", T::I}, {"CalibrateKey", T::I}, {"TraceKey", T::I},
+    {"PresentMode", T::I}, {"PresentFpsCap", T::I}, {"LatencyReduction", T::F},
+    {"OutOfBandQueue", T::B}, {"PresentLowLatencyQueue", T::B}, {"PresentQueuedFrames", T::I},
+    {"FollowGameCamera", T::B}, {"WarpMovement", T::B}, {"WarpMovementThirdPerson", T::B}, {"ProtectCharacter", T::B},
+    {"SensitivityAuto", T::B}, {"SensitivityYaw", T::F}, {"SensitivityPitch", T::F}, {"InvertY", T::B},
+    {"AutoFov", T::B}, {"Fov", T::F}, {"FovHorizontal", T::B}, {"MaxAngle", T::F},
+    {"UseGameDepth", T::B}, {"PivotMode", T::I}, {"PivotDistance", T::F},
+    {"UseReflexMarkers", T::B}, {"PresentsAgo", T::I},
+    {"SkipWhenCursorVisible", T::B}, {"SkipWhenCameraIgnoresMouse", T::B}, {"SkipWhenNoDlss", T::B},
+    {"HudEnable", T::B}, {"HudStreamline", T::B}, {"HudPatterns", T::B}, {"HudThreshold", T::F}, {"HudDilate", T::I},
+    {"HudMaxCoverage", T::F}, {"WeaponMask", T::B}, {"WeaponDepth", T::F},
+    {"FrameGenerationSupport", T::B}, {"CleanWarp", T::I}, {"EdgeBlur", T::F}, {"NearExclusion", T::F},
+    {"#DebugView", T::I}, {"#TestYaw", T::F},
+};
+// Reflex2Warp after v0.5.x (main branch, 2026-12-18): adds UE4Camera, drops SkipWhenCameraIgnoresMouse.
+const Field kLayoutNext[] = {
+    {"Enabled", T::B}, {"ToggleKey", T::I}, {"CalibrateKey", T::I}, {"TraceKey", T::I},
+    {"PresentMode", T::I}, {"PresentFpsCap", T::I}, {"LatencyReduction", T::F},
+    {"OutOfBandQueue", T::B}, {"PresentLowLatencyQueue", T::B}, {"PresentQueuedFrames", T::I},
+    {"FollowGameCamera", T::B}, {"UE4Camera", T::B}, {"WarpMovement", T::B}, {"WarpMovementThirdPerson", T::B},
+    {"ProtectCharacter", T::B},
+    {"SensitivityAuto", T::B}, {"SensitivityYaw", T::F}, {"SensitivityPitch", T::F}, {"InvertY", T::B},
+    {"AutoFov", T::B}, {"Fov", T::F}, {"FovHorizontal", T::B}, {"MaxAngle", T::F},
+    {"UseGameDepth", T::B}, {"PivotMode", T::I}, {"PivotDistance", T::F},
+    {"UseReflexMarkers", T::B}, {"PresentsAgo", T::I},
+    {"SkipWhenCursorVisible", T::B}, {"SkipWhenNoDlss", T::B},
+    {"HudEnable", T::B}, {"HudStreamline", T::B}, {"HudPatterns", T::B}, {"HudThreshold", T::F}, {"HudDilate", T::I},
+    {"HudMaxCoverage", T::F}, {"WeaponMask", T::B}, {"WeaponDepth", T::F},
+    {"FrameGenerationSupport", T::B}, {"CleanWarp", T::I}, {"EdgeBlur", T::F}, {"NearExclusion", T::F},
+    {"#DebugView", T::I}, {"#TestYaw", T::F},
+};
+
+struct Layout {
+    const char* name;
+    const Field* fields;
+    size_t count;
+    std::vector<size_t> offsets;
+    size_t size = 0;
+};
+
+Layout make_layout(const char* name, const Field* f, size_t n) {
+    Layout l{name, f, n, {}, 0};
+    size_t off = 0;
+    for (size_t i = 0; i < n; ++i) {
+        const size_t sz = f[i].type == T::B ? 1 : 4;
+        off = (off + sz - 1) / sz * sz;
+        l.offsets.push_back(off);
+        off += sz;
+    }
+    l.size = (off + 3) / 4 * 4;
+    return l;
+}
+
+// Plausible ranges, used to recognise the block in memory (and to clamp what the panel asks for).
+struct Range { const char* key; double lo, hi; };
+const Range kRanges[] = {
+    {"ToggleKey", 0, 255}, {"CalibrateKey", 0, 255}, {"TraceKey", 0, 255},
+    {"PresentMode", 0, 1}, {"PresentFpsCap", 0, 2000}, {"LatencyReduction", 0, 1}, {"PresentQueuedFrames", 1, 3},
+    {"SensitivityYaw", 0.00001, 100}, {"SensitivityPitch", 0.00001, 100}, {"Fov", 10, 179}, {"MaxAngle", 0.5, 90},
+    {"PivotMode", 0, 2}, {"PivotDistance", 0, 1000}, {"PresentsAgo", 0, 8}, {"HudThreshold", 0, 1}, {"HudDilate", 0, 16},
+    {"HudMaxCoverage", 0, 1}, {"WeaponDepth", 0, 1}, {"CleanWarp", 0, 2}, {"EdgeBlur", 0, 2}, {"NearExclusion", 0, 10},
+    {"#DebugView", 0, 2}, {"#TestYaw", -45, 45},
+};
+const Range* range_of(const char* key) {
+    for (const Range& r : kRanges)
+        if (!std::strcmp(r.key, key)) return &r;
+    return nullptr;
+}
+
+// Settings the in-game panel may change live. Everything else stays as Reflex2Warp keeps it.
+const char* const kWritable[] = {
+    "Enabled", "PresentMode", "PresentFpsCap", "LatencyReduction", "PresentQueuedFrames",
+    "WarpMovementThirdPerson", "ProtectCharacter", "SensitivityAuto", "MaxAngle", "SkipWhenCursorVisible",
+    "HudEnable", "FrameGenerationSupport", "CleanWarp", "EdgeBlur",
+};
+bool writable(const char* key) {
+    for (const char* k : kWritable)
+        if (!std::strcmp(k, key)) return true;
+    return false;
+}
+
+// ------------------------------------------------------------------------------------------------
+// Paths and small helpers
+// ------------------------------------------------------------------------------------------------
+HMODULE g_module = nullptr;
+std::wstring g_bin64;        // folder of this add-on (the game's Bin64)
+std::wstring g_user;         // BeamNG user folder (…\current)
+std::wstring g_fwdir;        // g_user\settings\framewarp
+int g_panel_key = VK_F3;
+bool g_panel_shift = false, g_panel_ctrl = false;
+bool g_rtx50 = false;          // from the installer: DLSS Multi Frame Generation (3x and up) needs an RTX 50
+
+std::wstring module_folder(HMODULE m) {
+    wchar_t path[MAX_PATH * 2];
+    const DWORD n = GetModuleFileNameW(m, path, DWORD(std::size(path)));
+    std::wstring p(path, n);
+    const size_t slash = p.find_last_of(L"\\/");
+    return slash == std::wstring::npos ? L"" : p.substr(0, slash + 1);
+}
+bool exists(const std::wstring& p) { return GetFileAttributesW(p.c_str()) != INVALID_FILE_ATTRIBUTES; }
+std::string utf8(const std::wstring& w) {
+    if (w.empty()) return {};
+    const int n = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), int(w.size()), nullptr, 0, nullptr, nullptr);
+    std::string s(size_t(n), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, w.c_str(), int(w.size()), s.data(), n, nullptr, nullptr);
+    return s;
+}
+std::wstring wide(const char* s) {
+    const int n = MultiByteToWideChar(CP_UTF8, 0, s, -1, nullptr, 0);
+    std::wstring w(size_t(n > 0 ? n - 1 : 0), L'\0');
+    if (n > 1) MultiByteToWideChar(CP_UTF8, 0, s, -1, w.data(), n);
+    return w;
+}
+bool read_file(const std::wstring& path, std::string& out) {
+    const HANDLE f = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                 OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return false;
+    LARGE_INTEGER size{};
+    bool ok = GetFileSizeEx(f, &size) && size.QuadPart < (1 << 20);
+    if (ok) {
+        out.resize(size_t(size.QuadPart));
+        DWORD got = 0;
+        ok = size.QuadPart == 0 || (ReadFile(f, out.data(), DWORD(out.size()), &got, nullptr) && got == out.size());
+    }
+    CloseHandle(f);
+    return ok;
+}
+bool write_file_atomic(const std::wstring& path, const std::string& text) {
+    const std::wstring temp = path + L".tmp";
+    const HANDLE f = CreateFileW(temp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return false;
+    DWORD written = 0;
+    const BOOL ok = WriteFile(f, text.data(), DWORD(text.size()), &written, nullptr);
+    CloseHandle(f);
+    if (ok && written == text.size() && MoveFileExW(temp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING)) return true;
+    DeleteFileW(temp.c_str());
+    return false;
+}
+std::string json_escape(const std::string& s) {
+    std::string o;
+    for (char c : s) {
+        if (c == '"' || c == '\\') { o += '\\'; o += c; }
+        else if (static_cast<unsigned char>(c) < 0x20) o += ' ';
+        else o += c;
+    }
+    return o;
+}
+
+void log(reshade::log::level level, const char* fmt, ...) {
+    char text[512];
+    const int n = std::snprintf(text, sizeof(text), "FrameWarpHub: ");
+    va_list args;
+    va_start(args, fmt);
+    std::vsnprintf(text + n, sizeof(text) - size_t(n), fmt, args);
+    va_end(args);
+    reshade::log::message(level, text);
+}
+
+std::wstring ini_get(const std::wstring& path, const wchar_t* section, const wchar_t* key, const wchar_t* def) {
+    wchar_t buf[1024];
+    GetPrivateProfileStringW(section, key, def, buf, DWORD(std::size(buf)), path.c_str());
+    return buf;
+}
+
+// The BeamNG user folder: FrameWarpHub.ini (written by the installer), else %LOCALAPPDATA%\BeamNG\BeamNG.drive\current.
+void find_folders() {
+    g_bin64 = module_folder(g_module);
+    const std::wstring ini = g_bin64 + L"FrameWarpHub.ini";
+    g_user = ini_get(ini, L"FrameWarpHub", L"UserFolder", L"");
+    if (g_user.empty() || !exists(g_user)) {
+        wchar_t local[MAX_PATH];
+        const DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", local, MAX_PATH);
+        if (n && n < MAX_PATH) g_user = std::wstring(local) + L"\\BeamNG\\BeamNG.drive\\current";
+    }
+    while (!g_user.empty() && (g_user.back() == L'\\' || g_user.back() == L'/')) g_user.pop_back();
+    g_fwdir = g_user + L"\\settings\\framewarp";
+    CreateDirectoryW((g_user + L"\\settings").c_str(), nullptr);
+    CreateDirectoryW(g_fwdir.c_str(), nullptr);
+
+    // Panel key: "PanelKey=114" (F3) and optional "PanelShift=1" / "PanelCtrl=1".
+    g_panel_key = _wtoi(ini_get(ini, L"FrameWarpHub", L"PanelKey", L"114").c_str());
+    if (g_panel_key <= 0 || g_panel_key > 254) g_panel_key = VK_F3;
+    g_panel_shift = _wtoi(ini_get(ini, L"FrameWarpHub", L"PanelShift", L"0").c_str()) != 0;
+    g_panel_ctrl = _wtoi(ini_get(ini, L"FrameWarpHub", L"PanelCtrl", L"0").c_str()) != 0;
+    g_rtx50 = _wtoi(ini_get(ini, L"FrameWarpHub", L"Rtx50", L"0").c_str()) != 0;
+}
+
+// ------------------------------------------------------------------------------------------------
+// Finding Reflex2Warp's settings in memory
+// ------------------------------------------------------------------------------------------------
+std::mutex g_mutex;               // guards everything below
+uint8_t* g_block = nullptr;       // Reflex2Warp's Settings, when found
+const Layout* g_layout = nullptr;
+std::string g_live_reason = "Reflex2Warp not loaded yet";
+std::vector<Layout> g_layouts;
+
+struct Pending { std::string key; double value; };
+std::vector<Pending> g_pending;   // values waiting for the present thread
+long long g_applied_seq = -1;
+std::string g_last_error;
+
+std::wstring r2w_ini() { return g_bin64 + L"Reflex2Warp.ini"; }
+
+int ini_int(const char* key, int def) {
+    const std::wstring v = ini_get(r2w_ini(), L"Reflex2Warp", wide(key).c_str(), L"");
+    return v.empty() ? def : _wtoi(v.c_str());
+}
+
+bool validate(const uint8_t* p, const Layout& l) {
+    // Padding between fields is never written by Reflex2Warp and starts as zero.
+    size_t end = 0;
+    for (size_t i = 0; i < l.count; ++i) {
+        const size_t off = l.offsets[i];
+        for (size_t pad = end; pad < off; ++pad)
+            if (p[pad] != 0) return false;
+        const Field& f = l.fields[i];
+        if (f.type == T::B) {
+            if (p[off] > 1) return false;
+            end = off + 1;
+            continue;
+        }
+        double v;
+        if (f.type == T::I) {
+            int x;
+            std::memcpy(&x, p + off, 4);
+            v = x;
+        } else {
+            float x;
+            std::memcpy(&x, p + off, 4);
+            if (!std::isfinite(x)) return false;
+            v = x;
+        }
+        if (const Range* r = range_of(f.key))
+            if (v < r->lo || v > r->hi) return false;
+        end = off + 4;
+    }
+    for (size_t pad = end; pad < l.size; ++pad)
+        if (p[pad] != 0) return false;
+    return true;
+}
+
+// Looks through Reflex2Warp's writable data for its Settings block. Returns false while it is not loaded.
+bool locate() {
+    const HMODULE r2w = GetModuleHandleW(L"reflex2warp.addon64");
+    if (!r2w) {
+        g_live_reason = "Reflex2Warp is not loaded";
+        return false;
+    }
+    const auto* base = reinterpret_cast<const uint8_t*>(r2w);
+    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + dos->e_lfanew);
+    const IMAGE_SECTION_HEADER* sec = IMAGE_FIRST_SECTION(nt);
+    const int keys[3] = {ini_int("ToggleKey", 0x77), ini_int("CalibrateKey", 0x78), ini_int("TraceKey", 0x79)};
+
+    // Each layout's own ini key names tell the two versions apart (only v0.5 reads SkipWhenCameraIgnoresMouse, only
+    // the next version reads UE4Camera), so only layouts whose key is in the add-on are tried.
+    const size_t image_size = nt->OptionalHeader.SizeOfImage;
+    auto has_text = [&](const char* text) {
+        const size_t n = std::strlen(text);
+        const IMAGE_SECTION_HEADER* h = IMAGE_FIRST_SECTION(nt);
+        for (WORD s = 0; s < nt->FileHeader.NumberOfSections; ++s, ++h) {
+            if (h->Characteristics & IMAGE_SCN_MEM_EXECUTE) continue;
+            const size_t start = h->VirtualAddress, size = h->Misc.VirtualSize;
+            if (start + size > image_size || size < n) continue;
+            const uint8_t* b = base + start;
+            for (size_t i = 0; i + n <= size; ++i)
+                if (b[i] == static_cast<uint8_t>(text[0]) && !std::memcmp(b + i, text, n)) return true;
+        }
+        return false;
+    };
+    const bool old_keys = has_text("SkipWhenCameraIgnoresMouse"), new_keys = has_text("UE4Camera");
+
+    uint8_t* found = nullptr;
+    const Layout* found_layout = nullptr;
+    int matches = 0;
+    for (WORD s = 0; s < nt->FileHeader.NumberOfSections; ++s, ++sec) {
+        const bool data = (sec->Characteristics & IMAGE_SCN_MEM_WRITE) && (sec->Characteristics & IMAGE_SCN_CNT_INITIALIZED_DATA) &&
+                          !(sec->Characteristics & IMAGE_SCN_MEM_EXECUTE);
+        if (!data) continue;
+        uint8_t* begin = const_cast<uint8_t*>(base) + sec->VirtualAddress;
+        const size_t size = sec->Misc.VirtualSize;
+        for (size_t off = 0; off + 128 <= size; off += 4) {
+            uint8_t* p = begin + off;
+            if (p[0] > 1 || p[1] || p[2] || p[3]) continue;
+            int k[3];
+            std::memcpy(k, p + 4, 12);
+            if (k[0] != keys[0] || k[1] != keys[1] || k[2] != keys[2]) continue;
+            for (const Layout& l : g_layouts) {
+                const bool is_v05 = &l == &g_layouts[0];
+                if ((old_keys || new_keys) && (is_v05 ? !old_keys : !new_keys)) continue;
+                if (off + l.size > size || !validate(p, l)) continue;
+                ++matches;
+                found = p;
+                found_layout = &l;
+            }
+        }
+    }
+    if (matches == 1) {
+        g_block = found;
+        g_layout = found_layout;
+        g_live_reason.clear();
+        log(reshade::log::level::info, "found Reflex2Warp's settings (%s layout); the in-game panel changes them live", found_layout->name);
+        return true;
+    }
+    g_live_reason = matches == 0 ? "this Reflex2Warp version isn't recognised - changes apply when the game restarts"
+                                 : "Reflex2Warp's settings were ambiguous - changes apply when the game restarts";
+    log(reshade::log::level::warning, "%s (%d matches)", g_live_reason.c_str(), matches);
+    return false;
+}
+
+int field_index(const Layout& l, const char* key) {
+    for (size_t i = 0; i < l.count; ++i)
+        if (!std::strcmp(l.fields[i].key, key)) return int(i);
+    return -1;
+}
+
+double read_field(const Layout& l, const uint8_t* p, int i) {
+    const size_t off = l.offsets[size_t(i)];
+    switch (l.fields[i].type) {
+        case T::B: return p[off] ? 1.0 : 0.0;
+        case T::I: { int x; std::memcpy(&x, p + off, 4); return x; }
+        default: { float x; std::memcpy(&x, p + off, 4); return x; }
+    }
+}
+
+void write_field(const Layout& l, uint8_t* p, int i, double v) {
+    const size_t off = l.offsets[size_t(i)];
+    switch (l.fields[i].type) {
+        case T::B: p[off] = v != 0.0 ? 1 : 0; break;
+        case T::I: { const int x = int(std::lround(v)); std::memcpy(p + off, &x, 4); break; }
+        default: { const float x = float(v); std::memcpy(p + off, &x, 4); break; }
+    }
+}
+
+T type_of(const char* key) {
+    for (const Field& f : kLayoutNext)
+        if (!std::strcmp(f.key, key)) return f.type;
+    for (const Field& f : kLayoutV05)
+        if (!std::strcmp(f.key, key)) return f.type;
+    return T::F;
+}
+
+void save_to_ini(const char* key, double v) {
+    wchar_t text[64];
+    switch (type_of(key)) {
+        case T::B: std::swprintf(text, 64, L"%d", v != 0.0 ? 1 : 0); break;
+        case T::I: std::swprintf(text, 64, L"%d", int(std::lround(v))); break;
+        default: std::swprintf(text, 64, L"%.6g", v); break;
+    }
+    WritePrivateProfileStringW(L"Reflex2Warp", wide(key).c_str(), text, r2w_ini().c_str());
+}
+
+// ------------------------------------------------------------------------------------------------
+// Requests from the in-game panel (settings/framewarp/fw_request.json, a flat JSON object)
+// ------------------------------------------------------------------------------------------------
+// {"seq": 12, "set": {"Enabled": true, "LatencyReduction": 0.35}}  - also accepts the values at the top level.
+bool parse_request(const std::string& text, long long& seq, std::vector<Pending>& out) {
+    seq = -1;
+    size_t i = 0;
+    auto skip = [&] { while (i < text.size() && (std::isspace(static_cast<unsigned char>(text[i])) || text[i] == ',' || text[i] == ':')) ++i; };
+    int depth = 0;
+    while (i < text.size()) {
+        skip();
+        if (i >= text.size()) break;
+        const char c = text[i];
+        if (c == '{') { ++depth; ++i; continue; }
+        if (c == '}') { --depth; ++i; continue; }
+        if (c != '"') return false;
+        const size_t end = text.find('"', i + 1);
+        if (end == std::string::npos) return false;
+        const std::string key = text.substr(i + 1, end - i - 1);
+        i = end + 1;
+        skip();
+        if (i >= text.size()) return false;
+        if (text[i] == '{') continue;  // "set": { ... }
+        double value;
+        if (!text.compare(i, 4, "true")) { value = 1; i += 4; }
+        else if (!text.compare(i, 5, "false")) { value = 0; i += 5; }
+        else {
+            char* stop = nullptr;
+            value = std::strtod(text.c_str() + i, &stop);
+            if (stop == text.c_str() + i) return false;
+            i = size_t(stop - text.c_str());
+        }
+        if (key == "seq") seq = (long long)value;
+        else if (writable(key.c_str())) {
+            if (const Range* r = range_of(key.c_str())) value = value < r->lo ? r->lo : value > r->hi ? r->hi : value;
+            out.push_back({key, value});
+        }
+    }
+    return depth == 0 && seq >= 0;
+}
+
+void poll_request() {
+    std::string text;
+    if (!read_file(g_fwdir + L"\\fw_request.json", text)) return;
+    long long seq;
+    std::vector<Pending> values;
+    if (!parse_request(text, seq, values)) return;  // half-written: try again next time
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (seq == g_applied_seq) return;
+    if (g_applied_seq < 0 && !values.empty()) {
+        // First look after the game started: a request left from an earlier session is not replayed.
+        g_applied_seq = seq;
+        return;
+    }
+    g_applied_seq = seq;
+    for (const Pending& p : values) {
+        save_to_ini(p.key.c_str(), p.value);
+        g_pending.push_back(p);
+    }
+}
+
+// ------------------------------------------------------------------------------------------------
+// Present thread: hotkey, frame counter, applying values
+// ------------------------------------------------------------------------------------------------
+std::atomic<long long> g_presents{0};
+std::atomic<long long> g_panel_seq{0};
+std::atomic<bool> g_status_now{false};
+std::atomic<bool> g_running{false};
+std::thread g_worker;
+bool g_key_down = false;
+ULONGLONG g_next_locate = 0;
+
+bool game_in_foreground() {
+    DWORD pid = 0;
+    GetWindowThreadProcessId(GetForegroundWindow(), &pid);
+    return pid == GetCurrentProcessId();
+}
+
+bool down(int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; }
+
+void on_present(reshade::api::command_queue*, reshade::api::swapchain*, const reshade::api::rect*, const reshade::api::rect*, uint32_t,
+                const reshade::api::rect*) {
+    g_presents.fetch_add(1, std::memory_order_relaxed);
+
+    const bool key = down(g_panel_key) && down(VK_SHIFT) == g_panel_shift && down(VK_CONTROL) == g_panel_ctrl && !down(VK_MENU);
+    if (key && !g_key_down && game_in_foreground()) {
+        g_panel_seq.fetch_add(1);
+        g_status_now = true;
+    }
+    g_key_down = key;
+
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (!g_block && GetTickCount64() >= g_next_locate) {
+        // Reflex2Warp reads its ini on its first present; give it a moment, then look (and retry every few seconds).
+        locate();
+        g_next_locate = GetTickCount64() + 4000;
+    }
+    if (g_pending.empty()) return;
+    if (g_block) {
+        if (!validate(g_block, *g_layout)) {
+            g_block = nullptr;  // something changed underneath us: stop writing
+            g_live_reason = "Reflex2Warp's settings moved - changes apply when the game restarts";
+        } else {
+            for (const Pending& p : g_pending) {
+                const int i = field_index(*g_layout, p.key.c_str());
+                if (i >= 0) write_field(*g_layout, g_block, i, p.value);
+            }
+        }
+    }
+    g_pending.clear();
+}
+
+// ------------------------------------------------------------------------------------------------
+// Status file
+// ------------------------------------------------------------------------------------------------
+bool loaded(const wchar_t* dll) { return GetModuleHandleW(dll) != nullptr; }
+
+void write_status(double fps) {
+    std::string s;
+    s.reserve(4096);
+    char line[256];
+    FILETIME ft;
+    GetSystemTimeAsFileTime(&ft);
+    const unsigned long long t = ((unsigned long long)ft.dwHighDateTime << 32 | ft.dwLowDateTime) / 10000000ULL - 11644473600ULL;
+    std::snprintf(line, sizeof(line), "{\n\"hub\":\"%s\",\n\"time\":%llu,\n\"pid\":%lu,\n\"panelSeq\":%lld,\n\"panelKey\":%d,\n", kHubVersion, t,
+                  GetCurrentProcessId(), g_panel_seq.load(), g_panel_key);
+    s += line;
+    std::snprintf(line, sizeof(line), "\"panelShift\":%s,\n\"panelCtrl\":%s,\n\"rtx50\":%s,\n\"presentFps\":%.1f,\n", g_panel_shift ? "true" : "false",
+                  g_panel_ctrl ? "true" : "false", g_rtx50 ? "true" : "false", fps);
+    s += line;
+    std::snprintf(line, sizeof(line), "\"reflex2warp\":%s,\n\"latewarpRuntime\":%s,\n\"latewarpFile\":%s,\n\"dlss\":%s,\n\"streamline\":%s,\n",
+                  loaded(L"reflex2warp.addon64") ? "true" : "false", loaded(L"nvngx_latewarp.dll") ? "true" : "false",
+                  exists(g_bin64 + L"nvngx_latewarp.dll") ? "true" : "false",
+                  (loaded(L"nvngx_dlss.dll") || loaded(L"nvngx_dlssnr.dll")) ? "true" : "false",
+                  loaded(L"sl.interposer.dll") ? "true" : "false");
+    s += line;
+
+    std::lock_guard<std::mutex> lock(g_mutex);
+    std::snprintf(line, sizeof(line), "\"live\":%s,\n\"layout\":\"%s\",\n\"liveReason\":\"%s\",\n\"appliedSeq\":%lld,\n", g_block ? "true" : "false",
+                  g_layout ? g_layout->name : "", json_escape(g_live_reason).c_str(), g_applied_seq);
+    s += line;
+    s += "\"settings\":{";
+    bool first = true;
+    if (g_block) {
+        for (size_t i = 0; i < g_layout->count; ++i) {
+            const Field& f = g_layout->fields[i];
+            if (f.key[0] == '#') continue;
+            const double v = read_field(*g_layout, g_block, int(i));
+            if (f.type == T::B) std::snprintf(line, sizeof(line), "%s\n\"%s\":%s", first ? "" : ",", f.key, v != 0.0 ? "true" : "false");
+            else if (f.type == T::I) std::snprintf(line, sizeof(line), "%s\n\"%s\":%d", first ? "" : ",", f.key, int(v));
+            else std::snprintf(line, sizeof(line), "%s\n\"%s\":%.6g", first ? "" : ",", f.key, v);
+            s += line;
+            first = false;
+        }
+    } else {
+        // Not live: report what is in Reflex2Warp.ini (what the next start will use).
+        for (const Field& f : kLayoutNext) {
+            if (f.key[0] == '#') continue;
+            const std::wstring v = ini_get(r2w_ini(), L"Reflex2Warp", wide(f.key).c_str(), L"");
+            if (v.empty()) continue;
+            const std::string u = utf8(v);
+            const double d = std::atof(u.c_str());
+            if (f.type == T::B) std::snprintf(line, sizeof(line), "%s\n\"%s\":%s", first ? "" : ",", f.key, d != 0.0 ? "true" : "false");
+            else std::snprintf(line, sizeof(line), "%s\n\"%s\":%.6g", first ? "" : ",", f.key, d);
+            s += line;
+            first = false;
+        }
+    }
+    s += "\n}\n}\n";
+    write_file_atomic(g_fwdir + L"\\fw_status.json", s);
+}
+
+void worker() {
+    ULONGLONG last_status = 0, last_count_time = GetTickCount64();
+    long long last_count = g_presents.load();
+    double fps = 0;
+    while (g_running) {
+        Sleep(40);
+        poll_request();
+        const ULONGLONG now = GetTickCount64();
+        if (now - last_count_time >= 1000) {
+            const long long c = g_presents.load();
+            fps = double(c - last_count) * 1000.0 / double(now - last_count_time);
+            last_count = c;
+            last_count_time = now;
+        }
+        if (g_status_now.exchange(false) || now - last_status >= 250) {
+            write_status(fps);
+            last_status = now;
+        }
+    }
+}
+
+}  // namespace
+
+BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved) {
+    switch (reason) {
+        case DLL_PROCESS_ATTACH:
+            g_module = module;
+            if (!reshade::register_addon(module)) return FALSE;
+            g_layouts.push_back(make_layout("Reflex2Warp 0.5", kLayoutV05, std::size(kLayoutV05)));
+            g_layouts.push_back(make_layout("Reflex2Warp 0.6", kLayoutNext, std::size(kLayoutNext)));
+            find_folders();
+            g_next_locate = GetTickCount64() + 1500;
+            reshade::register_event<reshade::addon_event::present>(on_present);
+            g_running = true;
+            g_worker = std::thread(worker);
+            log(reshade::log::level::info, "version %s, BeamNG user folder %s", kHubVersion, utf8(g_user).c_str());
+            break;
+        case DLL_PROCESS_DETACH:
+            if (reserved) break;  // the process is ending: threads are already gone
+            g_running = false;
+            if (g_worker.joinable()) g_worker.join();
+            reshade::unregister_event<reshade::addon_event::present>(on_present);
+            reshade::unregister_addon(module);
+            break;
+        default:
+            break;
+    }
+    return TRUE;
+}

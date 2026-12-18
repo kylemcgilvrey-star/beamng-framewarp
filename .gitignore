@@ -1,0 +1,3 @@
+installer/bin/
+installer/obj/
+*.user

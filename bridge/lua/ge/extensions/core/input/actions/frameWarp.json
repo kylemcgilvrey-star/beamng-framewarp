@@ -1,0 +1,4 @@
+{
+  "frameWarpPanel": {"cat": "menuExtra", "order": 900, "ctx": "tlua", "onDown": "extensions.frameWarpPanel.toggle()",
+    "title": "Frame Warp panel", "desc": "Show or hide the DLSS 5 and Frame Warp settings panel (F3 works without a binding)"}
+}
