@@ -15,6 +15,7 @@
 
 #include <windows.h>
 #include <reshade.hpp>
+#include <dxgi1_4.h>
 
 #include <atomic>
 #include <cmath>
@@ -32,7 +33,7 @@ extern "C" __declspec(dllexport) const char* DESCRIPTION =
 
 namespace {
 
-constexpr const char* kHubVersion = "3.0.3";
+constexpr const char* kHubVersion = "3.0.4";
 
 // ------------------------------------------------------------------------------------------------
 // Reflex2Warp settings layouts
@@ -500,9 +501,26 @@ bool game_in_foreground() {
 
 bool down(int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; }
 
-void on_present(reshade::api::command_queue*, reshade::api::swapchain*, const reshade::api::rect*, const reshade::api::rect*, uint32_t,
+std::atomic<void*> g_game_hwnd{nullptr};
+
+// The refresh rate of the monitor BeamNG's window is on, for the frame cap that matches frame generation to it.
+unsigned refresh_hz() {
+    HWND w = static_cast<HWND>(g_game_hwnd.load());
+    if (!w) return 0;
+    HMONITOR m = MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST);
+    MONITORINFOEXW mi{};
+    mi.cbSize = sizeof(mi);
+    if (!m || !GetMonitorInfoW(m, &mi)) return 0;
+    DEVMODEW dm{};
+    dm.dmSize = sizeof(dm);
+    if (!EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm)) return 0;
+    return dm.dmDisplayFrequency > 1 ? unsigned(dm.dmDisplayFrequency) : 0;
+}
+
+void on_present(reshade::api::command_queue*, reshade::api::swapchain* swapchain, const reshade::api::rect*, const reshade::api::rect*, uint32_t,
                 const reshade::api::rect*) {
     g_presents.fetch_add(1, std::memory_order_relaxed);
+    if (swapchain) g_game_hwnd.store(swapchain->get_hwnd(), std::memory_order_relaxed);
     start_worker();  // first present (or first after a device was destroyed): never from DllMain
 
     const bool key = down(g_panel_key) && down(VK_SHIFT) == g_panel_shift && down(VK_CONTROL) == g_panel_ctrl && !down(VK_MENU);
@@ -553,6 +571,46 @@ std::wstring dlss_folder() {
     return module_folder(m);
 }
 
+// Video memory: BeamNG's own use and the budget Windows gives it on the NVIDIA card. Read through the system's
+// dxgi.dll by full path, because the one in Bin64 is ReShade's proxy. Runs on the worker thread only.
+IDXGIAdapter3* g_vram_adapter = nullptr;
+bool g_vram_tried = false;
+
+bool vram(unsigned long long& used_mb, unsigned long long& budget_mb) {
+    if (!g_vram_tried) {
+        g_vram_tried = true;
+        wchar_t sys[MAX_PATH];
+        const UINT n = GetSystemDirectoryW(sys, MAX_PATH);
+        if (n == 0 || n >= MAX_PATH - 12) return false;
+        HMODULE dx = LoadLibraryW((std::wstring(sys) + L"\\dxgi.dll").c_str());
+        if (!dx) return false;
+        using Create = HRESULT(WINAPI*)(REFIID, void**);
+        auto create = reinterpret_cast<Create>(reinterpret_cast<void*>(GetProcAddress(dx, "CreateDXGIFactory1")));
+        IDXGIFactory1* factory = nullptr;
+        if (!create || FAILED(create(__uuidof(IDXGIFactory1), reinterpret_cast<void**>(&factory))) || !factory) return false;
+        SIZE_T best = 0;
+        IDXGIAdapter1* a = nullptr;
+        for (UINT i = 0; factory->EnumAdapters1(i, &a) != DXGI_ERROR_NOT_FOUND; ++i) {
+            DXGI_ADAPTER_DESC1 d{};
+            IDXGIAdapter3* a3 = nullptr;
+            if (SUCCEEDED(a->GetDesc1(&d)) && d.VendorId == 0x10DE && d.DedicatedVideoMemory > best &&
+                SUCCEEDED(a->QueryInterface(__uuidof(IDXGIAdapter3), reinterpret_cast<void**>(&a3)))) {
+                if (g_vram_adapter) g_vram_adapter->Release();
+                g_vram_adapter = a3;
+                best = d.DedicatedVideoMemory;
+            }
+            a->Release();
+        }
+        factory->Release();
+    }
+    if (!g_vram_adapter) return false;
+    DXGI_QUERY_VIDEO_MEMORY_INFO info{};
+    if (FAILED(g_vram_adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info))) return false;
+    used_mb = info.CurrentUsage / (1024ULL * 1024ULL);
+    budget_mb = info.Budget / (1024ULL * 1024ULL);
+    return true;
+}
+
 void write_status(double fps) {
     std::string s;
     s.reserve(4096);
@@ -579,6 +637,18 @@ void write_status(double fps) {
                       (!df.empty() && _wcsicmp(df.c_str(), g_bin64.c_str()) == 0) ? "true" : "false", g_lod_seq.load(), g_lod_key,
                       g_lod_ctrl ? "true" : "false", g_lod_shift ? "true" : "false");
         s += line;
+    }
+    {
+        const unsigned hz = refresh_hz();
+        if (hz) {
+            std::snprintf(line, sizeof(line), "\"refreshHz\":%u,\n", hz);
+            s += line;
+        }
+        unsigned long long used = 0, budget = 0;
+        if (vram(used, budget)) {
+            std::snprintf(line, sizeof(line), "\"vramUsedMB\":%llu,\n\"vramBudgetMB\":%llu,\n", used, budget);
+            s += line;
+        }
     }
 
     std::lock_guard<std::mutex> lock(g_mutex);
@@ -686,7 +756,7 @@ void stop_worker() {
 
 void on_destroy_device(reshade::api::device*) { stop_worker(); }
 void on_destroy_swapchain(reshade::api::swapchain*, bool resize) {
-    if (!resize) stop_worker();
+    if (!resize) { g_game_hwnd.store(nullptr); stop_worker(); }
 }
 
 }  // namespace

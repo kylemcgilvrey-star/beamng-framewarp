@@ -21,6 +21,8 @@ Not affiliated with or endorsed by NVIDIA or BeamNG GmbH. NVIDIA, GeForce RTX, D
 
 Turning frame generation on or off is saved and applied the next time BeamNG starts, because switching it live can make the GPU stop responding. Changing the multiplier while it's on stays live.
 
+With frame generation on, **Match frame rate to my display** (DLSS 5 tab, on by default) caps BeamNG's rendered frame rate just under refresh rate ÷ multiplier, so the GPU doesn't make pictures the screen can't show. Your own frame limit comes back when frame generation is off. The overlay shows video memory use, and if it stays near full the LOD menu goes back to the game's own values.
+
 To remove everything, run the installer again and click Uninstall. Files it replaced are restored from `.framewarp-backup` copies.
 
 Single-player only. Don't use it on BeamMP or any server with anti-cheat.

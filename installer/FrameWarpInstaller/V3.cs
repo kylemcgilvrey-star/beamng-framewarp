@@ -10,7 +10,7 @@ namespace FrameWarpInstaller;
 // What changed in 3.0: the in-game panel (F3), keys that don't clash with BeamNG, and a pinned Reflex2Warp release.
 internal static class V3
 {
-	public const string AppVersion = "3.0.3";
+	public const string AppVersion = "3.0.4";
 
 	// The Reflex2Warp release the in-game panel's live settings are tested against.
 	public const string Reflex2WarpTag = "v0.5.0";
@@ -113,6 +113,14 @@ internal static class V3
 		{
 			Extras.IniSet(lines, "Reflex2Warp", "ToggleKey", ToggleKey.ToString());
 			log("Frame Warp on/off moved to F4 (BeamNG uses F8 for its camera)");
+		}
+		// 3.0.4: the presenter's low-latency queue uses a reserved NVIDIA driver call. Turn it off once, as a
+		// precaution against the driver resetting the GPU; a player who turns it back on in ReShade keeps it.
+		if (Get(lines, "FrameWarpForBeamNG", "StabilityDefaults") == null)
+		{
+			Extras.IniSet(lines, "Reflex2Warp", "PresentLowLatencyQueue", "0");
+			Extras.IniSet(lines, "FrameWarpForBeamNG", "StabilityDefaults", "1");
+			log("Turned off the presenter's low-latency driver hint (a precaution against GPU resets)");
 		}
 		File.WriteAllLines(ini, lines, Utf8);
 		return created;

@@ -75,10 +75,10 @@
     .fwp .perf .big .u { font-size: 12px; font-weight: 700; color: #76b900; letter-spacing: .12em; }
     .fwp .perf .big .ms { margin-left: auto; font-size: 12px; color: #8b9098; font-variant-numeric: tabular-nums; }
     .fwp .perf .cols { display: flex; }
-    .fwp .perf .cols > div { flex: 1; padding: 4px 14px 9px; border-right: 1px solid #1a1c1f; }
+    .fwp .perf .cols > div { flex: 1; min-width: 0; padding: 4px 10px 9px; border-right: 1px solid #1a1c1f; }
     .fwp .perf .cols > div:last-child { border-right: 0; }
     .fwp .perf .k { font-size: 9.5px; color: #7f858d; letter-spacing: .12em; text-transform: uppercase; }
-    .fwp .perf .v { font-size: 15px; font-weight: 600; margin-top: 3px; font-variant-numeric: tabular-nums; color: #fff; }
+    .fwp .perf .v { white-space: nowrap; font-size: 15px; font-weight: 600; margin-top: 3px; font-variant-numeric: tabular-nums; color: #fff; }
     .fwp .perf .v small { font-size: 10.5px; color: #8b9098; font-weight: 500; margin-left: 2px; }
     .fwp .perf .v.on { color: #8fd61a; }
     .fwp .perf .v.warn { color: #ffb347; }
@@ -117,6 +117,7 @@
         <div><div class="k">Frame gen</div><div class="v" ng-class="perf().fgOn ? 'on' : (perf().fg == 'Waiting' ? 'warn' : 'off')">{{perf().fg || 'Off'}}</div></div>
         <div><div class="k">Frame Warp</div><div class="v" ng-class="perf().warpTone">{{perf().warp || '--'}}</div></div>
         <div ng-if="perf().dlss5"><div class="k">DLSS 5</div><div class="v" ng-class="perf().dlss5 == 'On' ? 'on' : 'off'">{{perf().dlss5}}</div></div>
+        <div ng-if="perf().vram"><div class="k">VRAM</div><div class="v" ng-class="perf().vramTone == 'on' ? '' : 'warn'">{{perf().vram}}</div></div>
       </div>
     </div>
     <div class="tabs">
@@ -167,6 +168,13 @@
               <input type="range" fwp-range="o" fwp-group="tab">
             </div>
             <div class="help" ng-if="o.help">{{o.help}}</div>
+          </div>
+          <div class="row">
+            <div class="line">
+              <span class="name">Match frame rate to my display</span>
+              <span class="switch" ng-class="{on: st.prefs.matchCap}" ng-click="setMatchCap(!st.prefs.matchCap)"></span>
+            </div>
+            <div class="help">{{capText()}}</div>
           </div>
           <div class="btn" ng-click="resetDlss()">Reset DLSS 5 to defaults</div>
         </div>

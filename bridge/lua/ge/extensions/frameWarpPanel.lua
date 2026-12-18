@@ -9,7 +9,7 @@
 local M = {}
 
 local TAG = 'FrameWarp'
-local VERSION = '3.0.3'
+local VERSION = '3.0.4'
 local DIR = '/settings/framewarp/'
 local STATUS_FILE = DIR .. 'fw_status.json'
 local REQUEST_FILE = DIR .. 'fw_request.json'
@@ -19,6 +19,7 @@ local PREFS_FILE = DIR .. 'panel.json'          -- the panel's own choices: over
 
 -- LOD and detail values (frameWarpLod.lua next to this file); the panel draws its menu.
 local lod = nil
+local vramGuard   -- defined with the LOD functions
 do
   local ok, m = pcall(require, 'ge/extensions/frameWarpLod')
   if ok and type(m) == 'table' then lod = m else log('W', 'FrameWarp', 'LOD settings unavailable: ' .. tostring(m)) end
@@ -181,7 +182,7 @@ M.resolutionName = resolutionName
 -- ---------------------------------------------------------------------------------------------------------------
 -- Panel preferences (kept in /settings/framewarp/panel.json)
 -- ---------------------------------------------------------------------------------------------------------------
-local prefs = {overlay = true, corner = 'topright', pendingFg = nil}
+local prefs = {overlay = true, corner = 'topright', pendingFg = nil, matchCap = true, capBase = nil}
 local CORNERS = {{'topleft', 'Top left'}, {'topright', 'Top right'}, {'bottomleft', 'Bottom left'}, {'bottomright', 'Bottom right'}}
 
 local function loadPrefs()
@@ -192,11 +193,83 @@ local function loadPrefs()
   if type(data.overlay) == 'boolean' then prefs.overlay = data.overlay end
   for _, c in ipairs(CORNERS) do if data.corner == c[1] then prefs.corner = c[1] end end
   if tonumber(data.pendingFg) then prefs.pendingFg = math.floor(tonumber(data.pendingFg)) end
+  if type(data.matchCap) == 'boolean' then prefs.matchCap = data.matchCap end
+  if type(data.capBase) == 'table' then
+    prefs.capBase = {enabled = data.capBase.enabled == true, value = tonumber(data.capBase.value)}
+  end
 end
 
 local function savePrefs()
-  pcall(jsonWriteFile, PREFS_FILE, {overlay = prefs.overlay, corner = prefs.corner, pendingFg = prefs.pendingFg}, true)
+  pcall(jsonWriteFile, PREFS_FILE, {overlay = prefs.overlay, corner = prefs.corner, pendingFg = prefs.pendingFg,
+    matchCap = prefs.matchCap, capBase = prefs.capBase}, true)
 end
+
+-- ---------------------------------------------------------------------------------------------------------------
+-- Frame cap matched to the display. With frame generation on, every rendered frame becomes 2 to 6 pictures; once
+-- rendered fps x multiplier passes the refresh rate, the extra pictures are never shown but the GPU still makes them.
+-- Capping the rendered rate just under refresh / multiplier keeps the GPU from running flat out for nothing, which
+-- lowers load, heat and power spikes. Uses BeamNG's own frame limiter and puts the player's limiter back when frame
+-- generation stops or this is turned off.
+-- ---------------------------------------------------------------------------------------------------------------
+local CAP_ON, CAP_VALUE = 'FPSLimiterEnabled', 'FPSLimiter'
+local capTimer, capInfo = 99, {}
+
+local function getSetting(key)
+  local ok, v = pcall(function() return settings.getValue(key) end)
+  if ok then return v end
+end
+
+local function setSetting(key, v)
+  return pcall(function() settings.setValue(key, v) end)
+end
+
+local function restoreCap()
+  if not prefs.capBase then return end
+  local b = prefs.capBase
+  prefs.capBase = nil
+  savePrefs()
+  if b.value then setSetting(CAP_VALUE, b.value) end
+  setSetting(CAP_ON, b.enabled == true)
+  log('I', TAG, 'Frame limit put back to ' .. tostring(b.enabled and b.value or 'off'))
+end
+
+local function updateCap(dt)
+  capTimer = capTimer + (dt or 0)
+  if capTimer < 2 then return end
+  capTimer = 0
+  local hz = hub and tonumber(hub.refreshHz)
+  local mult = native and tonumber(native.activeMultiplier)
+  local supported = tonumber(getSetting(CAP_VALUE)) ~= nil
+  local target
+  if hz and hz > 0 and mult and mult > 1 then target = math.max(20, math.floor(hz * 0.97 / mult)) end
+  capInfo = {refresh = hz, mult = mult and math.floor(mult + 0.5), target = target, supported = supported,
+    on = prefs.matchCap}
+  if not supported then return end
+  if prefs.matchCap and target then
+    if not prefs.capBase then
+      prefs.capBase = {enabled = getSetting(CAP_ON) == true, value = tonumber(getSetting(CAP_VALUE))}
+      savePrefs()
+    end
+    -- never raise a lower limit the player set themselves
+    local b = prefs.capBase
+    if b.enabled and b.value and b.value > 0 and b.value < target then target = b.value end
+    capInfo.target = target
+    if getSetting(CAP_ON) ~= true then setSetting(CAP_ON, true) end
+    if tonumber(getSetting(CAP_VALUE)) ~= target then setSetting(CAP_VALUE, target) end
+    capInfo.applied = true
+  else
+    restoreCap()
+  end
+end
+
+function M.setMatchCap(v)
+  prefs.matchCap = v and true or false
+  savePrefs()
+  capTimer = 99
+  updateCap(0)
+  say(prefs.matchCap and 'Frame rate matched to your display' or 'Frame limit back to your own setting')
+end
+
 
 -- ---------------------------------------------------------------------------------------------------------------
 -- Frame Warp (through the hub)
@@ -301,7 +374,7 @@ local function perf(st)
       p.warpHint = "NVIDIA's Frame Warp file is in place. Restart BeamNG so DLSS picks it up."
     else
       p.warp = 'Needs fix'
-      p.warpHint = "NVIDIA's Frame Warp file has to sit next to DLSS 5's own DLSS files. Run the 3.0.3 installer again, "
+      p.warpHint = "NVIDIA's Frame Warp file has to sit next to DLSS 5's own DLSS files. Run the latest installer again, "
         .. 'then restart BeamNG.'
     end
   elseif enabled then p.warp, p.warpTone = 'On', 'on'
@@ -322,6 +395,14 @@ local function perf(st)
   p.outFps = out and math.floor(out + 0.5) or nil
   p.baseMs = p.baseFps and p.baseFps > 0 and (1000 / base) or nil
   p.outMs = p.outFps and p.outFps > 0 and (1000 / out) or nil
+  -- Video memory BeamNG uses on the NVIDIA card, against what Windows lets it use. Near the budget the driver
+  -- starts moving memory out, which stutters and can end in the GPU being reset.
+  local used, budget = tonumber(h.vramUsedMB), tonumber(h.vramBudgetMB)
+  if used and budget and budget > 0 then
+    p.vram = string.format('%.1f / %.1f GB', used / 1024, budget / 1024)
+    p.vramPct = math.floor(used * 100 / budget + 0.5)
+    p.vramTone = p.vramPct >= 95 and 'bad' or (p.vramPct >= 85 and 'warn' or 'on')
+  end
   p.dlss5 = st.dlss.installed and (n and n.nrActive and 'On' or (st.dlss.values.BeamNGNativeNR and 'Waiting' or 'Off')) or nil
   return p
 end
@@ -340,6 +421,8 @@ local function state()
       runtime = fresh and (hub.latewarpRuntime == true or hub.latewarpFile == true),
       runtimeLoaded = fresh and hub.latewarpRuntime == true,
       runtimeNextToDlss = hub and hub.latewarpNextToDlss,   -- nil with a hub older than 3.0.3
+      vramUsedMB = hub and tonumber(hub.vramUsedMB),         -- nil with a hub older than 3.0.4
+      vramBudgetMB = hub and tonumber(hub.vramBudgetMB),
       lodKey = hub and lodKeyText() or 'Ctrl+F3',
       live = fresh and hub.live == true,
       liveReason = hub and hub.liveReason or '',
@@ -359,7 +442,8 @@ local function state()
     } or nil,
     options = {dlss = dlss, warp = warp, presets = presets, corners = CORNERS,
       lod = lod and lod.options() or {}, lodPresets = lod and lod.presets() or {}},
-    prefs = {overlay = prefs.overlay, corner = prefs.corner},
+    prefs = {overlay = prefs.overlay, corner = prefs.corner, matchCap = prefs.matchCap},
+    cap = capInfo,
     pendingFg = prefs.pendingFg,
     pendingStale = pendingStale,
     lod = lod and lod.state() or {enabled = false, values = {}, available = false},
@@ -482,6 +566,25 @@ function M.lodSet(key, v)
   if lod then lod.set(key, v) end
   push()
 end
+-- Video memory guard: when BeamNG stays at 95% or more of what Windows lets it use for 10 seconds, raised LOD
+-- values are the one thing this mod adds to memory use, so they go back to the game's own, once per session.
+local vramHigh, vramGuardDone = 0, false
+vramGuard = function(dt)
+  local used, budget = hub and tonumber(hub.vramUsedMB), hub and tonumber(hub.vramBudgetMB)
+  if not used or not budget or budget <= 0 or used / budget < 0.95 then vramHigh = 0 return end
+  vramHigh = vramHigh + (dt or 0)
+  if vramHigh < 10 or vramGuardDone then return end
+  vramGuardDone = true
+  local st = lod and lod.state()
+  if st and st.enabled then
+    lod.setEnabled(false)
+    say('Video memory is almost full, so the LOD menu went back to the game\'s own values')
+  else
+    say('Video memory is almost full. Lower DLSS 5 Resolution or the texture quality to avoid stutters and crashes')
+  end
+  log('W', TAG, string.format('Video memory high: %d of %d MB', used, budget))
+end
+
 function M.lodEnable(v)
   if lod then lod.setEnabled(v) end
   push()
@@ -733,6 +836,19 @@ local function drawGroups(groups, byKey, values, set, allowedFor)
   end
 end
 
+local capPtr = nil
+local function capText(c)
+  c = c or {}
+  if not c.target then
+    return 'With frame generation on, caps the rendered frame rate so the generated frames fit your display. '
+      .. 'Less GPU load and heat, no frames you would see are lost.'
+  end
+  local line = string.format('%d fps x %dx = %d of your %d Hz.', c.target, c.mult, c.target * c.mult, c.refresh)
+  if not c.supported then return 'Set Limit frame rate to ' .. c.target .. ' in Options > Graphics: ' .. line end
+  if not c.on then return 'Off. Suggested limit: ' .. line end
+  return 'Capped at ' .. line .. ' Your own limit comes back when frame generation is off.'
+end
+
 local function drawDlss(st)
   local h = st.hub
   if not st.dlss.installed then
@@ -754,6 +870,15 @@ local function drawDlss(st)
   drawGroups(GROUPS_DLSS, dlssByKey, st.dlss.values, M.setDlss, function(o)
     if o.key == 'BeamNGNativeFG' and not h.rtx50 then return function(c) return c[1] <= 2 end end
   end)
+  ui.separator()
+  if ui.checkbox then
+    capPtr = capPtr or im.BoolPtr(prefs.matchCap)
+    capPtr[0] = prefs.matchCap
+    if im.Checkbox('Match frame rate to my display##fwcap', capPtr) then M.setMatchCap(capPtr[0] == true) end
+  elseif ui.button((prefs.matchCap and 'ON   ' or 'OFF  ') .. 'Match frame rate to my display##fwcap') then
+    M.setMatchCap(not prefs.matchCap)
+  end
+  ui.dimWrapped(capText(st.cap))
   ui.spacing()
   if ui.button('Reset DLSS 5 to defaults') then M.resetDlss() end
 end
@@ -1011,6 +1136,7 @@ local function drawOverlay()
       {'FRAME WARP', string.upper(p.warp or '--'), p.warpTone == 'on' and GREEN or p.warpTone == 'warn' and ORANGE or GREY},
     }
     if p.dlss5 then rows[#rows + 1] = {'DLSS 5', string.upper(p.dlss5), p.dlss5 == 'On' and GREEN or GREY} end
+    if p.vram then rows[#rows + 1] = {'VRAM', p.vram, p.vramTone == 'on' and WHITE or ORANGE} end
     local x = 0
     for _, r in ipairs(rows) do x = math.max(x, ui.width(r[1]) or (#r[1] * 8)) end
     x = x + 22
@@ -1081,6 +1207,12 @@ function M.onUpdate(dtReal)
     local ok, err = pcall(lod.update, dtReal)
     if not ok then log('W', TAG, 'LOD: ' .. tostring(err)) end
   end
+  do
+    local ok, err = pcall(updateCap, dtReal)
+    if not ok then log('W', TAG, 'frame cap: ' .. tostring(err)) end
+    ok, err = pcall(vramGuard, dtReal)
+    if not ok then log('W', TAG, 'video memory: ' .. tostring(err)) end
+  end
   if lodOpen and not lodFailed then
     local ok, err = pcall(drawLodWindow)
     if not ok then
@@ -1102,8 +1234,8 @@ function M.onSettingsChanged()
 end
 
 -- Frame generation on/off picked in the panel is written as the game closes, so it starts with the new value.
-function M.onExit() applyPendingFg('game closing') end
-function M.onPreExit() applyPendingFg('game closing') end
+function M.onExit() applyPendingFg('game closing'); restoreCap() end
+function M.onPreExit() applyPendingFg('game closing'); restoreCap() end
 
 function M.onClientPostStartMission()
   if lod then pcall(lod.levelLoaded) end
