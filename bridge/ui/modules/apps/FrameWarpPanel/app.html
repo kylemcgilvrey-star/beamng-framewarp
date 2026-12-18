@@ -231,7 +231,10 @@
           <div class="help">BeamNG has no ray tracing of its own. This is NiceGuy Lighting, a ReShade effect that traces rays through what is on screen, so reflections fade near the edges and off-screen objects cast no light.</div>
         </div>
         <div class="note dim" ng-if="!st.rt.installed">To add it, close the game, open the Frame Warp installer and click "Add ray tracing". It downloads about 4 MB and starts switched off.</div>
-        <div class="note warn" ng-if="st.rt.installed && st.rt.crash && !st.rt.on">The game closed last time during {{st.rt.crash}}. Quality is back on Low. Turning it on again goes in three steps a few seconds apart. If it closes again, send ReShade.log from the Bin64 folder before starting the game, because it says which step it was.</div>
+        <div class="note warn" ng-if="st.rt.installed && st.rt.crash && !st.rt.on">The game closed last time {{st.rt.crash == 'running' ? 'while ray tracing was on' : 'during ' + st.rt.crash}}<span ng-if="st.rt.fault"> ({{st.rt.fault}})</span>. <span ng-if="st.rt.crashes >= 2">That has happened {{st.rt.crashes}} times in a row, so ray tracing may not work on this PC. </span>Quality is back on Low. ReShade.log in the Bin64 folder says what went wrong.
+          <div class="btn" style="margin-top:8px" ng-if="st.rt.needsRetry" ng-click="retryRt()">{{st.rt.crashes >= 2 ? 'Try anyway' : 'Try again at Low quality'}}</div></div>
+        <div class="note warn" ng-if="st.rt.installed && !st.rt.crash && st.rt.failed && !st.rt.on">It switched itself off: {{st.rt.failed}}.</div>
+        <div class="note dim" ng-if="st.rt.installed && !st.rt.crash && !st.rt.failed && !st.rt.inLevel">Load a map to turn it on. Menus have no 3D scene for it to trace.</div>
         <div ng-if="st.rt.installed">
           <div class="row" ng-repeat="o in st.options.rt track by o.key" ng-if="visible('rt', o)">
             <div ng-if="o.kind=='bool'" class="line">

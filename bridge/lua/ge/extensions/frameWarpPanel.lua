@@ -9,7 +9,7 @@
 local M = {}
 
 local TAG = 'FrameWarp'
-local VERSION = '3.0.13'
+local VERSION = '3.0.14'
 local DIR = '/settings/framewarp/'
 local STATUS_FILE = DIR .. 'fw_status.json'
 local REQUEST_FILE = DIR .. 'fw_request.json'
@@ -367,6 +367,15 @@ local function warpValue(o)
   return tonumber(v) or o.default
 end
 
+-- Ray tracing gate (see M.setRt).
+local inLevel = false
+local rtRetryOk = false
+local RT_GUARD = '/settings/framewarp/rt_guard.txt'
+local function rtCrashInfo()
+  local r = hub and hub.rt
+  if not r or type(r.crash) ~= 'string' or r.crash == '' then return nil end
+  return {step = r.crash, fault = type(r.fault) == 'string' and r.fault ~= '' and r.fault or nil, count = tonumber(r.crashes) or 1}
+end
 local function sendRequest()
   local set, any = {}, false
   for k, p in pairs(pending) do set[k] = p.value; any = true end
@@ -416,7 +425,10 @@ local function settlePending()
     if rtByKey[k] then v = r[rtByKey[k].field] end
     local same = (type(p.value) == 'boolean' and v == p.value) or
                  (type(p.value) == 'number' and tonumber(v) and math.abs(tonumber(v) - p.value) < 1e-4)
-    if same or now() - p.at > 3 then pending[k] = nil end
+    -- Ray tracing that switched itself off stays off: don't send the old "on" again with the next change.
+    local failedOff = k == 'RTEnabled' and p.value == true and r.enabled == false and type(r.failed) == 'string' and r.failed ~= ''
+      and now() - p.at > 1
+    if same or failedOff or now() - p.at > 3 then pending[k] = nil end
   end
 end
 
@@ -578,6 +590,11 @@ local function state()
       on = fresh and hub.rt ~= nil and hub.rt.on == true,
       note = hub and hub.rt and hub.rt.note or nil,
       crash = fresh and hub.rt ~= nil and type(hub.rt.crash) == 'string' and hub.rt.crash ~= '' and hub.rt.crash or nil,
+      fault = fresh and hub.rt ~= nil and type(hub.rt.fault) == 'string' and hub.rt.fault ~= '' and hub.rt.fault or nil,
+      crashes = fresh and hub.rt ~= nil and tonumber(hub.rt.crashes) or 0,
+      inLevel = inLevel,
+      failed = fresh and hub.rt ~= nil and type(hub.rt.failed) == 'string' and hub.rt.failed ~= '' and hub.rt.failed or nil,
+      needsRetry = rtCrashInfo() ~= nil and not rtRetryOk,
       values = {},
     },
     native = native and {
@@ -671,9 +688,37 @@ function M.setWarp(key, value)
   push()
 end
 
+-- Ray tracing is turned on only in a loaded map (menus have no depth for it to trace), and after a crash only once the
+-- player has chosen to try again.
+local function rtBlockedReason(turningOn)
+  if not turningOn then return nil end
+  if not inLevel then return 'Load a map first: ray tracing can only be turned on while you drive' end
+  if rtCrashInfo() and not rtRetryOk then return 'Ray tracing closed the game last time. Press "Try again at Low quality" first' end
+  return nil
+end
+M._setInLevel = function(v) inLevel = v and true or false end
+
 function M.setRt(key, value)
+  if key == 'RTEnabled' then
+    local why = rtBlockedReason(value == true or value == 1 or value == 'true')
+    if why then say(why); push(); return end
+  end
   if not rtByKey[key] or not setWarpValue(key, value) then log('W', TAG, 'Ignored ray tracing value for ' .. tostring(key)) end
   push()
+end
+
+function M.retryRt()
+  rtRetryOk = true
+  say('Ray tracing will turn on in steps at Low quality')
+  push()
+end
+
+local function rtSwitchOffForMenu()
+  if pending.RTEnabled and pending.RTEnabled.value == true or (hub and hub.rt and hub.rt.enabled == true) then
+    pending.RTEnabled = {value = false, at = now()}
+    sendRequest()
+    log('I', TAG, 'Ray tracing switched off: the map was closed')
+  end
 end
 
 function M.resetRt()
@@ -1214,6 +1259,8 @@ local function rtStatusText(r)
   if r.on then return 'On', 'on' end
   if r.values.RTEnabled and r.note and r.note ~= 'off' then return r.note, 'warn' end
   if r.crash then return 'Closed the game last time', 'warn' end
+  if r.failed then return 'Switched itself off', 'warn' end
+  if not r.inLevel then return 'Off (load a map to use it)', 'off' end
   return 'Off', 'off'
 end
 M._rtStatusText = rtStatusText
@@ -1329,9 +1376,21 @@ local function drawRt(st)
     return
   end
   if r.crash and not r.on then
-    ui.colored(ORANGE, 'The game closed last time during ' .. r.crash .. '.')
-    ui.dimWrapped('Quality is back on Low. Turning it on again goes in three steps a few seconds apart. If it closes '
-      .. 'again, send ReShade.log from the Bin64 folder before starting the game, because it says which step it was.')
+    local when = r.crash == 'running' and 'while ray tracing was on' or ('during ' .. r.crash)
+    ui.colored(ORANGE, 'The game closed last time ' .. when .. (r.fault and (' (' .. r.fault .. ')') or '') .. '.')
+    if (r.crashes or 0) >= 2 then
+      ui.dimWrapped('That has happened ' .. r.crashes .. ' times in a row, so ray tracing may not work on this PC. '
+        .. 'ReShade.log in the Bin64 folder says what went wrong. Send it to whoever helps you with this mod.')
+    else
+      ui.dimWrapped('Quality is back on Low. ReShade.log in the Bin64 folder says what went wrong.')
+    end
+    if r.needsRetry and ui.button(((r.crashes or 0) >= 2 and 'Try anyway' or 'Try again at Low quality') .. '##fwrtretry') then M.retryRt() end
+    ui.spacing()
+  elseif r.failed and not r.on then
+    ui.colored(ORANGE, 'It switched itself off: ' .. r.failed .. '.')
+    ui.spacing()
+  elseif not r.inLevel then
+    ui.dimWrapped('Load a map to turn it on. Menus have no 3D scene for it to trace.')
     ui.spacing()
   end
   drawGroups(GROUPS_RT, rtByKey, r.values, M.setRt)
@@ -1751,14 +1810,22 @@ function M.onSettingsChanged()
 end
 
 -- Frame generation on/off picked in the panel is written as the game closes, so it starts with the new value.
-function M.onExit() applyPendingFg('game closing'); restoreCap(); closeSession() end
-function M.onPreExit() applyPendingFg('game closing'); restoreCap(); closeSession() end
+-- A normal exit isn't a crash: remove the hub's ray tracing note so the next start doesn't count one.
+local function clearRtGuard() pcall(function() if FS.removeFile and FS:fileExists(RT_GUARD) then FS:removeFile(RT_GUARD) end end) end
+function M.onExit() applyPendingFg('game closing'); restoreCap(); closeSession(); clearRtGuard() end
+function M.onPreExit() applyPendingFg('game closing'); restoreCap(); closeSession(); clearRtGuard() end
 
 function M.onClientPostStartMission()
+  inLevel = true
   if lod then pcall(lod.levelLoaded) end
+end
+function M.onClientEndMission()
+  inLevel = false
+  rtSwitchOffForMenu()
 end
 
 function M.onExtensionLoaded()
+  pcall(function() if getMissionFilename and getMissionFilename() ~= '' then inLevel = true end end)
   pcall(loadPrefs)
   pcall(loadLastSession)
   local okR, r = pcall(detectRenderer)

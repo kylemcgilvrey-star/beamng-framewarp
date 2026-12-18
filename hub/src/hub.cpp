@@ -35,7 +35,7 @@ extern "C" __declspec(dllexport) const char* DESCRIPTION =
 
 namespace {
 
-constexpr const char* kHubVersion = "3.0.13";
+constexpr const char* kHubVersion = "3.0.14";
 
 // ------------------------------------------------------------------------------------------------
 // Reflex2Warp settings layouts
@@ -434,11 +434,99 @@ long long g_rt_gen = 1;             // bumped on every change; each runtime reme
 std::atomic<bool> g_rt_installed{false}, g_rt_found{false}, g_rt_on{false};
 std::string g_rt_note = "not installed";  // guarded by g_rt_mutex
 std::string g_rt_crash;                  // what was being turned on when the game last closed mid-way (guarded by g_rt_mutex)
+std::string g_rt_fault;                  // the last crash the recorder saw that time, e.g. "0xC0000005 in nvwgf2umx.dll+0x1A2B3C"
+std::string g_rt_failed;                 // why it was last switched off by itself (guarded by g_rt_mutex)
+int g_rt_crashes = 0;                    // times in a row ray tracing has closed the game (fw_raytracing.ini Crashes)
+bool g_rt_skip_mode = false;             // ReShade skips effects that are off, so the two can stay in place and load one at a time
+// What ray tracing is doing right now, for the crash recorder (plain buffers: it runs while the game is crashing).
+char g_rt_step[128] = "turning ray tracing on";
+wchar_t g_crash_path[MAX_PATH] = {};
+std::atomic<bool> g_rt_watch{false};
+std::atomic<unsigned> g_crash_seq{0};
+void* g_veh = nullptr;
+
+// Crash recorder. While ray tracing is being used, a crash that would close the game is written to
+// settings\framewarp\fw_crash.txt first: the exception code, the file it happened in and how far into it. The next
+// start reads it back and shows it in the panel and in ReShade.log. Eight fixed slots of 128 bytes, newest by number.
+void put_hex(char*& o, unsigned long long v, int digits) {
+    for (int i = digits - 1; i >= 0; --i) *o++ = "0123456789ABCDEF"[(v >> (i * 4)) & 0xF];
+}
+void put_str(char*& o, const char* e, const char* t) { while (*t && o < e) *o++ = *t++; }
+void crash_record(unsigned long code, void* addr) {
+    if (!g_crash_path[0]) return;
+    const unsigned seq = g_crash_seq.fetch_add(1);
+    char line[128];
+    for (char& c : line) c = ' ';
+    line[127] = '\n';
+    char* o = line;
+    char* const e = line + 126;
+    put_hex(o, seq, 4);
+    put_str(o, e, " 0x");
+    put_hex(o, code, 8);
+    if (addr) {
+        HMODULE m = nullptr;
+        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           reinterpret_cast<LPCWSTR>(addr), &m);
+        wchar_t path[MAX_PATH] = L"";
+        if (m) GetModuleFileNameW(m, path, MAX_PATH);
+        const wchar_t* base = path;
+        for (const wchar_t* q = path; *q; ++q) if (*q == L'\\' || *q == L'/') base = q + 1;  // file name only
+        put_str(o, e, " in ");
+        if (!*base) put_str(o, e, "unknown");
+        for (const wchar_t* q = base; *q && o < e - 20; ++q) *o++ = (*q > 32 && *q < 127) ? char(*q) : '?';
+        put_str(o, e, "+0x");
+        put_hex(o, (unsigned long long)(reinterpret_cast<char*>(addr) - reinterpret_cast<char*>(m)), m ? 8 : 16);
+    }
+    put_str(o, e, " during ");
+    put_str(o, e, g_rt_step);
+    HANDLE h = CreateFileW(g_crash_path, GENERIC_WRITE, FILE_SHARE_READ, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return;
+    LARGE_INTEGER at;
+    at.QuadPart = (long long)(seq % 8) * 128;
+    SetFilePointerEx(h, at, nullptr, FILE_BEGIN);
+    DWORD n = 0;
+    WriteFile(h, line, sizeof(line), &n, nullptr);
+    FlushFileBuffers(h);
+    CloseHandle(h);
+}
+LONG CALLBACK crash_veh(EXCEPTION_POINTERS* ep) {
+    if (!g_rt_watch || !ep || !ep->ExceptionRecord) return EXCEPTION_CONTINUE_SEARCH;
+    const unsigned long code = ep->ExceptionRecord->ExceptionCode;
+    switch (code) {
+        case EXCEPTION_ACCESS_VIOLATION: case EXCEPTION_ILLEGAL_INSTRUCTION: case EXCEPTION_PRIV_INSTRUCTION:
+        case EXCEPTION_INT_DIVIDE_BY_ZERO: case EXCEPTION_STACK_OVERFLOW: case EXCEPTION_IN_PAGE_ERROR:
+        case 0xC0000374:  // heap corrupted
+            crash_record(code, ep->ExceptionRecord->ExceptionAddress);
+            break;
+        default:
+            break;
+    }
+    return EXCEPTION_CONTINUE_SEARCH;  // only records: the game's own handlers still decide what happens
+}
+// Reads the recorder's file from last time (newest line), then removes it.
+std::string crash_read_last(std::vector<std::string>& all) {
+    std::string text;
+    if (!g_crash_path[0] || !read_file(g_crash_path, text)) return {};
+    DeleteFileW(g_crash_path);
+    std::string best;
+    unsigned best_seq = 0;
+    for (size_t i = 0; i + 128 <= text.size(); i += 128) {
+        std::string l = text.substr(i, 127);
+        while (!l.empty() && l.back() == ' ') l.pop_back();
+        if (l.size() < 6) continue;
+        for (char& c : l) if (c == '"' || c == '\\' || static_cast<unsigned char>(c) < 0x20) c = ' ';
+        all.push_back(l);
+        const unsigned seq = unsigned(std::strtoul(l.substr(0, 4).c_str(), nullptr, 16));
+        if (best.empty() || seq >= best_seq) { best_seq = seq; best = l.substr(5); }
+    }
+    return best;
+}
 std::atomic<unsigned long long> g_vram_used_mb{0}, g_vram_budget_mb{0};  // published by the worker thread
 // Turning ray tracing on goes in steps, and a small file records the step in progress. If the game closes during a
 // step, the file is still there on the next start: the panel says so, and the quality goes back to Low.
 std::wstring rt_guard_path() { return g_fwdir + L"\\rt_guard.txt"; }
 void rt_guard_write(const char* step) {
+    std::snprintf(g_rt_step, sizeof(g_rt_step), "%s", step);
     HANDLE h = CreateFileW(rt_guard_path().c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (h == INVALID_HANDLE_VALUE) return;
     DWORD n = 0;
@@ -486,9 +574,7 @@ bool rt_park(bool park) {
     }
     return changed;
 }
-// ReShade's preset remembers which effects were on and builds those effects as soon as it loads them. Before the
-// reload that brings the ray tracing effects in, take their two techniques out of its list, so only the panel turns
-// them on, and only in steps. Also put their depth settings there, so they don't need building twice.
+// The preset ReShade loads at start: StartupPresetPath, else PresetPath, else Bin64\ReShadePreset.ini (as ReShade does).
 std::wstring reshade_preset_path() {
     const std::wstring ini = g_bin64 + L"ReShade.ini";
     auto full = [&](std::wstring v) {
@@ -520,94 +606,36 @@ bool rt_is_ours(const std::string& item) {
     }
     return false;
 }
-void rt_prepare_preset(int reversed, int upside) {
-    const std::wstring path = reshade_preset_path();
+// Can the two effects stay in place at start? Only when ReShade skips effects that are off
+// (SkipLoadingDisabledEffects=1, which the installer sets) and its preset has a technique list without them, because
+// ReShade skips nothing when that list is empty. Reads only: the installer writes these settings while the game is closed.
+bool rt_skip_mode_ready() {
+    const std::wstring skip = ini_get(g_bin64 + L"ReShade.ini", L"GENERAL", L"SkipLoadingDisabledEffects", L"0");
+    if (skip != L"1" && skip != L"true") return false;
     std::string text;
-    const bool had = exists(path) && read_file(path, text);
-    std::vector<std::string> lines;
-    for (size_t i = 0; i <= text.size();) {
+    if (!read_file(reshade_preset_path(), text)) return false;
+    size_t i = 0;
+    while (i < text.size()) {
         size_t e = text.find('\n', i);
         if (e == std::string::npos) e = text.size();
         std::string l = text.substr(i, e - i);
         if (!l.empty() && l.back() == '\r') l.pop_back();
-        if (e < text.size() || !l.empty()) lines.push_back(l);
+        if (!l.empty() && l[0] == '[') return false;  // no list before the first section
+        if (l.rfind("Techniques=", 0) == 0) {
+            const std::string v = l.substr(11);
+            if (v.empty()) return false;
+            size_t a = 0;
+            while (a <= v.size()) {
+                size_t b = v.find(',', a);
+                if (b == std::string::npos) b = v.size();
+                if (rt_is_ours(v.substr(a, b - a))) return false;
+                a = b + 1;
+            }
+            return true;
+        }
         i = e + 1;
     }
-    auto split = [](const std::string& v) {
-        std::vector<std::string> out;
-        size_t i = 0;
-        while (i <= v.size()) {
-            size_t e = v.find(',', i);
-            if (e == std::string::npos) e = v.size();
-            if (e > i) out.push_back(v.substr(i, e - i));
-            i = e + 1;
-        }
-        return out;
-    };
-    const std::string defs_ours[2] = {std::string("RESHADE_DEPTH_INPUT_IS_REVERSED=") + (reversed ? "1" : "0"),
-                                      std::string("RESHADE_DEPTH_INPUT_IS_UPSIDE_DOWN=") + (upside ? "1" : "0")};
-    auto merged_defs = [&](const std::string& value) {
-        std::string out;
-        for (const std::string& d : split(value)) {
-            if (d.rfind("RESHADE_DEPTH_INPUT_IS_REVERSED", 0) == 0 || d.rfind("RESHADE_DEPTH_INPUT_IS_UPSIDE_DOWN", 0) == 0) continue;
-            out += d + ",";
-        }
-        return out + defs_ours[0] + "," + defs_ours[1];
-    };
-    std::string section;
-    bool techniques_seen = false, removed = false;
-    bool defs_done[2] = {false, false};
-    const char* fx_names[2] = {"NGLighting.fx", "vort_Motion.fx"};
-    std::vector<std::string> out;
-    auto finish_section = [&]() {
-        for (int k = 0; k < 2; ++k)
-            if (section == fx_names[k] && !defs_done[k]) { out.push_back("PreprocessorDefinitions=" + merged_defs("")); defs_done[k] = true; }
-    };
-    for (const std::string& l : lines) {
-        if (!l.empty() && l[0] == '[') {
-            finish_section();
-            const size_t close = l.find(']');
-            section = close == std::string::npos ? l.substr(1) : l.substr(1, close - 1);
-            out.push_back(l);
-            continue;
-        }
-        if (section.empty() && l.rfind("Techniques=", 0) == 0) {
-            techniques_seen = true;
-            std::string keep;
-            for (const std::string& t : split(l.substr(11))) {
-                if (rt_is_ours(t)) { removed = true; continue; }
-                keep += (keep.empty() ? "" : ",") + t;
-            }
-            out.push_back("Techniques=" + keep);
-            continue;
-        }
-        bool replaced = false;
-        for (int k = 0; k < 2; ++k)
-            if (section == fx_names[k] && l.rfind("PreprocessorDefinitions=", 0) == 0) {
-                out.push_back("PreprocessorDefinitions=" + merged_defs(l.substr(24)));
-                defs_done[k] = true;
-                replaced = true;
-            }
-        if (!replaced) out.push_back(l);
-    }
-    finish_section();
-    if (!techniques_seen) out.insert(out.begin(), "Techniques=");
-    for (int k = 0; k < 2; ++k)
-        if (!defs_done[k]) {
-            out.push_back("");
-            out.push_back(std::string("[") + fx_names[k] + "]");
-            out.push_back("PreprocessorDefinitions=" + merged_defs(""));
-        }
-    std::string result;
-    for (const std::string& l : out) result += l + "\r\n";
-    std::string old_norm;
-    for (const std::string& l : lines) old_norm += l + "\r\n";
-    if (had && result == old_norm) return;
-    if (write_file_atomic(path, result))
-        log(reshade::log::level::info, "ray tracing: %s ReShade's preset so it starts off%s", had ? "updated" : "created",
-            removed ? " (it had the ray tracing effects on)" : "");
-    else
-        log(reshade::log::level::warning, "ray tracing: couldn't update ReShade's preset");
+    return false;
 }
 
 void rt_load() {
@@ -625,12 +653,22 @@ void rt_load() {
     g_rt.debug = 0;  // the debug view never survives a restart
     g_rt.reversed = int(num(L"DepthReversed", 1)) != 0;
     g_rt.upside = int(num(L"DepthUpsideDown", 0)) != 0;
+    std::swprintf(g_crash_path, MAX_PATH, L"%ls\\fw_crash.txt", g_fwdir.c_str());
+    g_rt_crashes = std::max(0, int(num(L"Crashes", 0)));
     g_rt_crash = rt_guard_read();
+    std::vector<std::string> faults;
+    g_rt_fault = crash_read_last(faults);
+    if (g_rt_crash.empty()) g_rt_fault.clear();  // the game closed normally: anything recorded was handled
+    else for (const std::string& f : faults) log(reshade::log::level::warning, "ray tracing crash recorder, last session: %s", f.c_str());
     if (!g_rt_crash.empty()) {
-        // The game closed while a step was running last time: start again from the cheapest setting.
+        // The game closed while a step was running last time: start again from the cheapest setting, and count it.
         g_rt.quality = 0;
+        ++g_rt_crashes;
         WritePrivateProfileStringW(L"RayTracing", L"Quality", L"0", ini.c_str());
+        WritePrivateProfileStringW(L"RayTracing", L"Crashes", std::to_wstring(g_rt_crashes).c_str(), ini.c_str());
         rt_guard_clear();
+        log(reshade::log::level::warning, "ray tracing closed the game last time during %s%s%s (%d in a row)", g_rt_crash.c_str(),
+            g_rt_fault.empty() ? "" : ": ", g_rt_fault.c_str(), g_rt_crashes);
     }
     ++g_rt_gen;
 }
@@ -638,7 +676,7 @@ void rt_set(const std::string& key, double v) {
     const wchar_t* ini_key = nullptr;
     {
         std::lock_guard<std::mutex> lock(g_rt_mutex);
-        if (key == "RTEnabled") { g_rt.enabled = v != 0; ini_key = L"Enabled"; }
+        if (key == "RTEnabled") { g_rt.enabled = v != 0; ini_key = L"Enabled"; if (v != 0) g_rt_failed.clear(); }
         else if (key == "RTMode") { g_rt.mode = v != 0; ini_key = L"Mode"; }
         else if (key == "RTQuality") { g_rt.quality = int(std::lround(v)); ini_key = L"Quality"; }
         else if (key == "RTStrength") { g_rt.strength = v; ini_key = L"Strength"; }
@@ -659,13 +697,73 @@ struct RtApplied {
     reshade::api::effect_runtime* runtime; long long gen; int reversed, upside; ULONGLONG retry_at;
     int stage;            // 0 not started, 1 motion vectors on, 2 lighting on at Low, 3 your settings, 4 proven this session
     ULONGLONG stage_seen; // when this stage was first seen running (0: not yet)
+    int load_asked;       // skip mode: 1 the motion vectors effect asked to load, 2 the lighting effect
+    ULONGLONG load_at;
 };
+
+// Something went wrong while turning ray tracing on: switch it off, so the game keeps running without it.
+void rt_fail(reshade::api::effect_runtime* rt, RtApplied& a, const std::string& why) {
+    using namespace reshade::api;
+    log(reshade::log::level::warning, "ray tracing switched off: %s", why.c_str());
+    if (const effect_technique t = rt->find_technique("NGLighting.fx", "NGLighting"); t.handle) rt->set_technique_state(t, false);
+    if (const effect_technique t = rt->find_technique("vort_Motion.fx", "vort_MotionEffects"); t.handle) rt->set_technique_state(t, false);
+    rt_guard_clear();
+    a.stage = 0;
+    a.load_asked = 0;
+    a.retry_at = 0;
+    g_rt_on = false;
+    std::lock_guard<std::mutex> lock(g_rt_mutex);
+    g_rt.enabled = 0;
+    ++g_rt_gen;
+    g_rt_failed = why;
+    g_rt_note = "off";
+}
 std::vector<RtApplied> g_rt_applied;  // present thread only
 
 void rt_apply(reshade::api::effect_runtime* rt, RtApplied& a, const RtState& want) {
     using namespace reshade::api;
     const effect_technique ng = rt->find_technique("NGLighting.fx", "NGLighting");
     const effect_technique mv = rt->find_technique("vort_Motion.fx", "vort_MotionEffects");
+    if (g_rt_skip_mode && (ng.handle == 0 || mv.handle == 0)) {
+        // ReShade skipped both effects at start. Load them one at a time, only once ray tracing is turned on.
+        const ULONGLONG t = GetTickCount64();
+        if (!want.enabled) {
+            g_rt_found = false;
+            g_rt_on = false;
+            a.retry_at = 0;
+            std::lock_guard<std::mutex> lock(g_rt_mutex);
+            g_rt_note = "off";
+            return;
+        }
+        const int which = mv.handle == 0 ? 1 : 2;
+        const char* fx = which == 1 ? "vort_Motion.fx" : "NGLighting.fx";
+        if (a.load_asked != which) {
+            if (which == 1) {
+                const std::wstring p = g_crash_path;
+                DeleteFileW(p.c_str());  // the recorder starts empty for this session
+                g_crash_seq = 0;
+            }
+            const char* step = which == 1 ? "loading 1 of 2, the motion vectors effect" : "loading 2 of 2, the lighting effect";
+            log(reshade::log::level::info, "ray tracing: %s", step);
+            rt_guard_write(step);
+            g_rt_watch = true;
+            rt->set_preprocessor_definition_for_effect(fx, "RESHADE_DEPTH_INPUT_IS_REVERSED", want.reversed ? "1" : "0");
+            rt->set_preprocessor_definition_for_effect(fx, "RESHADE_DEPTH_INPUT_IS_UPSIDE_DOWN", want.upside ? "1" : "0");
+            rt->reload_effect_next_frame(fx);
+            a.load_asked = which;
+            a.load_at = t;
+            a.reversed = want.reversed;
+            a.upside = want.upside;
+        } else if (t - a.load_at > 90000) {
+            rt_fail(rt, a, std::string("ReShade couldn't build ") + fx + " (its error is in ReShade.log)");
+            return;
+        }
+        a.retry_at = t + 500;
+        g_rt_found = false;
+        std::lock_guard<std::mutex> lock(g_rt_mutex);
+        g_rt_note = which == 1 ? "loading, 1 of 2" : "loading, 2 of 2";
+        return;
+    }
     if (ng.handle == 0 || mv.handle == 0) {
         // Not compiled yet (ReShade loads effects in the background at start) or not installed: look again soon.
         g_rt_found = false;
@@ -732,8 +830,8 @@ void rt_apply(reshade::api::effect_runtime* rt, RtApplied& a, const RtState& wan
         if (a.stage < 4) {  // switched off part-way: start the steps again next time
             if (a.stage > 0) log(reshade::log::level::info, "ray tracing: switched off before the last step finished");
             a.stage = 0;
-            rt_guard_clear();
         }
+        rt_guard_clear();
         uniforms(want.quality);
         g_rt_on = false;
         a.retry_at = 0;
@@ -758,15 +856,9 @@ void rt_apply(reshade::api::effect_runtime* rt, RtApplied& a, const RtState& wan
                 const unsigned long long need = px * 170ULL / (1024ULL * 1024ULL) + 64ULL;
                 const unsigned long long used = g_vram_used_mb, budget = g_vram_budget_mb;
                 if (budget > 0 && used + need > budget) {
-                    std::snprintf(msg, sizeof(msg), "not enough video memory: %llu MB free and it needs about %llu MB. Lower the texture quality or DLSS 5 resolution, then turn it on again",
+                    std::snprintf(msg, sizeof(msg), "not enough video memory (%llu MB free, it needs about %llu MB). Lower the texture quality or DLSS 5 resolution, then try again",
                                   budget > used ? budget - used : 0ULL, need);
-                    if (g_rt_note != msg) log(reshade::log::level::warning, "ray tracing: %s", msg);
-                    rt_guard_clear();  // nothing was turned on
-                    rt->set_technique_state(ng, false);
-                    rt->set_technique_state(mv, false);
-                    g_rt_on = false;
-                    a.retry_at = now + 3000;
-                    set_note(msg);
+                    rt_fail(rt, a, msg);
                     return;
                 }
                 log(reshade::log::level::info, "ray tracing step 1 of 3: motion vectors (video memory %llu of %llu MB used, about %llu MB needed)", used, budget, need);
@@ -807,11 +899,18 @@ void rt_apply(reshade::api::effect_runtime* rt, RtApplied& a, const RtState& wan
                 return;
             default:
                 log(reshade::log::level::info, "ray tracing: running");
-                rt_guard_clear();
+                // The note stays while it runs (the panel removes it when the game closes normally), so a crash
+                // while it's running is counted too.
+                rt_guard_write("running");
                 a.stage = 4;
                 {
                     std::lock_guard<std::mutex> lock(g_rt_mutex);
                     g_rt_crash.clear();
+                    g_rt_fault.clear();
+                    if (g_rt_crashes) {
+                        g_rt_crashes = 0;
+                        WritePrivateProfileStringW(L"RayTracing", L"Crashes", L"0", hub_ini().c_str());
+                    }
                 }
                 break;
         }
@@ -862,7 +961,7 @@ void on_reshade_present(reshade::api::effect_runtime* rt) {
     for (RtApplied& x : g_rt_applied)
         if (x.runtime == rt) a = &x;
     if (!a) {
-        g_rt_applied.push_back({rt, -1, -1, -1, 0, 0, 0});  // -1: check the depth definitions once
+        g_rt_applied.push_back({rt, -1, -1, -1, 0, 0, 0, 0, 0});  // -1: check the depth definitions once
         a = &g_rt_applied.back();
     }
     const ULONGLONG now = GetTickCount64();
@@ -878,21 +977,13 @@ void on_reshade_present(reshade::api::effect_runtime* rt) {
         g_rt_note = "off";
         return;
     }
-    if (want.enabled && !g_rt_active) {
-        // First time on in this session: take the two techniques out of ReShade's preset (so the reload can't turn
-        // both on at once) and put their depth settings there, then put the files back and have ReShade load them.
-        g_rt_active = true;
-        rt_prepare_preset(want.reversed, want.upside);
-        if (rt_park(false)) {
-            log(reshade::log::level::info, "ray tracing: loading the effects");
-            rt_guard_write("loading the ray tracing effects");
-            rt->reload_effect_next_frame(nullptr);
-            a->gen = gen;
-            a->retry_at = GetTickCount64() + 1000;
-            std::lock_guard<std::mutex> lock(g_rt_mutex);
-            g_rt_note = "loading the effects";
-            return;
-        }
+    if (want.enabled && !g_rt_skip_mode) {
+        // ReShade wasn't set to skip the effects at start (or its preset lost its technique list), so loading them now
+        // would make ReShade reload every effect mid-game, which is where it crashed in 3.0.10 to 3.0.13. Don't.
+        a->gen = gen;
+        rt_fail(rt, *a, g_rt_installed ? "run the Frame Warp installer once (Reinstall / Update) with the game closed to finish setting it up"
+                                       : "not installed");
+        return;
     }
     a->gen = gen;
     rt_apply(rt, *a, want);
@@ -1155,7 +1246,7 @@ bool vram(unsigned long long& used_mb, unsigned long long& budget_mb) {
 void write_status(double fps) {
     std::string s;
     s.reserve(4096);
-    char line[768];
+    char line[1024];
     FILETIME ft;
     GetSystemTimeAsFileTime(&ft);
     const unsigned long long t = ((unsigned long long)ft.dwHighDateTime << 32 | ft.dwLowDateTime) / 10000000ULL - 11644473600ULL;
@@ -1225,9 +1316,10 @@ void write_status(double fps) {
                       g_rt_installed ? "true" : "false", g_rt_found ? "true" : "false", g_rt_on ? "true" : "false",
                       g_rt.enabled ? "true" : "false", g_rt.mode, g_rt.quality, g_rt.strength);
         s += line;
-        std::snprintf(line, sizeof(line), "\"depthFade\":%.3g,\"debug\":%s,\"depthReversed\":%s,\"depthUpsideDown\":%s,\"crash\":\"%s\",\"note\":\"%s\"},\n",
+        std::snprintf(line, sizeof(line), "\"depthFade\":%.3g,\"debug\":%s,\"depthReversed\":%s,\"depthUpsideDown\":%s,\"crash\":\"%s\",\"fault\":\"%s\",\"crashes\":%d,\"skipMode\":%s,\"failed\":\"%s\",\"note\":\"%s\"},\n",
                       g_rt.depthfade, g_rt.debug ? "true" : "false", g_rt.reversed ? "true" : "false", g_rt.upside ? "true" : "false",
-                      json_escape(g_rt_crash).c_str(), json_escape(note).c_str());
+                      json_escape(g_rt_crash).c_str(), json_escape(g_rt_fault).c_str(), g_rt_crashes, g_rt_skip_mode ? "true" : "false",
+                      json_escape(g_rt_failed).c_str(), json_escape(note).c_str());
         s += line;
     }
 
@@ -1342,10 +1434,14 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved) {
             g_layouts.push_back(make_layout("Reflex2Warp 0.6", kLayoutNext, std::size(kLayoutNext)));
             find_folders();
             rt_load();
-            // Keep the effects renamed until ray tracing is turned on, so ReShade doesn't see them while BeamNG starts.
-            // (3.0.9 and 3.0.12 let ReShade find them at start, and both could stop BeamNG from starting.)
-            rt_park(true);
+            g_veh = AddVectoredExceptionHandler(0, crash_veh);
+            // When ReShade is set to skip effects that are off, the two can stay in place: ReShade lists them at start
+            // without building anything, and they're loaded one at a time when ray tracing is turned on. Otherwise
+            // keep them renamed until then, so ReShade never builds them while BeamNG starts.
+            g_rt_skip_mode = rt_files_present() && rt_skip_mode_ready();
+            rt_park(!g_rt_skip_mode);
             g_rt_installed = rt_files_present();
+            g_rt_active = g_rt_skip_mode;
             g_next_locate = GetTickCount64() + 1500;
             reshade::register_event<reshade::addon_event::present>(on_present);
             reshade::register_event<reshade::addon_event::destroy_swapchain>(on_destroy_swapchain);
@@ -1355,11 +1451,16 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved) {
             reshade::register_event<reshade::addon_event::destroy_effect_runtime>(on_destroy_effect_runtime);
             // No thread here: it starts on the first present, outside the loader lock.
             log(reshade::log::level::info, "version %s, BeamNG user folder %s", kHubVersion, utf8(g_user).c_str());
+            if (g_rt_installed)
+                log(reshade::log::level::info, "ray tracing is installed and off; %s", g_rt_skip_mode
+                    ? "ReShade skips it at start and loads it one effect at a time when it's turned on"
+                    : "its files stay renamed until it's turned on (run the installer once to let ReShade skip it instead)");
             break;
         case DLL_PROCESS_DETACH:
             if (reserved) break;  // the process is ending: threads are already gone
             // Never wait here. A running worker holds a reference to this DLL, so reaching this point means it has exited.
             g_running = false;
+            if (g_veh) { RemoveVectoredExceptionHandler(g_veh); g_veh = nullptr; }
             reshade::unregister_event<reshade::addon_event::destroy_effect_runtime>(on_destroy_effect_runtime);
             reshade::unregister_event<reshade::addon_event::reshade_reloaded_effects>(on_reshade_reloaded_effects);
             reshade::unregister_event<reshade::addon_event::reshade_present>(on_reshade_present);

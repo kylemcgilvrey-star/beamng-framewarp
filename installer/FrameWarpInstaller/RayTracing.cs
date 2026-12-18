@@ -153,6 +153,118 @@ public static class RayTracing
 			File.WriteAllLines(path, lines, new UTF8Encoding(false));
 			log("Added the ray tracing folders to ReShade's search paths");
 		}
+		PrepareReShade(bin64, log);
+	}
+
+	// A technique name that matches no effect. ReShade skips nothing when its preset's technique list is empty, so the
+	// list needs at least one entry for SkipLoadingDisabledEffects to keep the ray tracing effects unbuilt at start.
+	public const string Placeholder = "FrameWarpRayTracingOff@FrameWarpRayTracingOff.fx";
+
+	// Set ReShade up so the two effects are listed at start but not built, and are never turned on by its preset: the
+	// in-game panel loads and turns them on one at a time. Runs while the game is closed.
+	public static void PrepareReShade(string bin64, Action<string> log)
+	{
+		string ini = Path.Combine(bin64, "ReShade.ini");
+		List<string> lines = File.Exists(ini) ? File.ReadAllLines(ini).ToList() : new List<string>();
+		// With skipping on, ReShade's overlay needs its "Load all effects" button to show other effects that are off.
+		bool overlay = SetKey(lines, "OVERLAY", "ShowForceLoadEffectsButton", "1");
+		if (SetKey(lines, "GENERAL", "SkipLoadingDisabledEffects", "1") | overlay)
+		{
+			File.WriteAllLines(ini, lines, new UTF8Encoding(false));
+			log("ReShade now skips effects that are off when the game starts, so ray tracing loads only when you turn it on");
+		}
+		string preset = PresetPath(bin64, lines);
+		List<string> p = File.Exists(preset) ? File.ReadAllLines(preset).ToList() : new List<string>();
+		bool changed = false, seen = false, removed = false;
+		for (int i = 0; i < p.Count; i++)
+		{
+			string l = p[i];
+			if (l.StartsWith("[")) break;
+			if (!l.StartsWith("Techniques=")) continue;
+			seen = true;
+			List<string> keep = new List<string>();
+			foreach (string t in l.Substring(11).Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries))
+			{
+				if (IsOurs(t)) { removed = true; continue; }
+				keep.Add(t);
+			}
+			if (keep.Count == 0) keep.Add(Placeholder);
+			string now = "Techniques=" + string.Join(",", keep);
+			if (now != l) { p[i] = now; changed = true; }
+			break;
+		}
+		if (!seen) { p.Insert(0, "Techniques=" + Placeholder); changed = true; }
+		if (changed)
+		{
+			File.WriteAllLines(preset, p, new UTF8Encoding(false));
+			log(removed ? "Took ray tracing out of ReShade's preset, so it can't start by itself" : "Set up ReShade's preset for ray tracing");
+		}
+	}
+
+	internal static bool IsOurs(string t)
+	{
+		foreach (string n in new[] { "NGLighting", "vort_MotionEffects" })
+			if (t == n || t.StartsWith(n + "@", StringComparison.Ordinal)) return true;
+		return false;
+	}
+
+	internal static bool SetKey(List<string> lines, string section, string key, string value)
+	{
+		int general = lines.FindIndex(l => l.Trim().Equals("[" + section + "]", StringComparison.OrdinalIgnoreCase));
+		int end = general < 0 ? -1 : lines.FindIndex(general + 1, l => l.TrimStart().StartsWith("["));
+		if (end < 0) end = lines.Count;
+		if (general >= 0)
+		{
+			for (int i = general + 1; i < end; i++)
+			{
+				int eq = lines[i].IndexOf('=');
+				if (eq < 0 || !lines[i].Substring(0, eq).Trim().Equals(key, StringComparison.OrdinalIgnoreCase)) continue;
+				if (lines[i].Substring(eq + 1).Trim() == value) return false;
+				lines[i] = key + "=" + value;
+				return true;
+			}
+			lines.Insert(end, key + "=" + value);
+			return true;
+		}
+		if (lines.Count > 0 && lines[lines.Count - 1].Trim().Length > 0) lines.Add("");
+		lines.Add("[" + section + "]");
+		lines.Add(key + "=" + value);
+		return true;
+	}
+
+	// Which preset ReShade loads at start: StartupPresetPath, else PresetPath, else ReShadePreset.ini (as ReShade does).
+	internal static string PresetPath(string bin64, List<string> ini)
+	{
+		string Get(string key)
+		{
+			int general = ini.FindIndex(l => l.Trim().Equals("[GENERAL]", StringComparison.OrdinalIgnoreCase));
+			if (general < 0) return "";
+			for (int i = general + 1; i < ini.Count && !ini[i].TrimStart().StartsWith("["); i++)
+			{
+				int eq = ini[i].IndexOf('=');
+				if (eq > 0 && ini[i].Substring(0, eq).Trim().Equals(key, StringComparison.OrdinalIgnoreCase)) return ini[i].Substring(eq + 1).Trim().Trim('"');
+			}
+			return "";
+		}
+		string Full(string v)
+		{
+			if (v.Length == 0) return v;
+			if (Path.IsPathRooted(v)) return v;
+			while (v.StartsWith(".\\") || v.StartsWith("./")) v = v.Substring(2);
+			return Path.Combine(bin64, v);
+		}
+		bool Valid(string path)
+		{
+			if (path.Length == 0) return false;
+			string ext = Path.GetExtension(path).ToLowerInvariant();
+			if (ext != ".ini" && ext != ".txt") return false;
+			return !File.Exists(path) || File.ReadAllLines(path).Any(l => l.StartsWith("Techniques="));
+		}
+		string startup = Full(Get("StartupPresetPath"));
+		if (Valid(startup)) return startup;
+		string current = Full(Get("PresetPath"));
+		if (Valid(current)) return current;
+		return Path.Combine(bin64, "ReShadePreset.ini");
 	}
 
 	internal static bool AddPath(List<string> lines, string key, string add, string coveredBy)

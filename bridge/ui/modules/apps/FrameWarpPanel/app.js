@@ -129,6 +129,7 @@ angular.module('beamng.apps')
       scope.resetDlss = function () { lua('resetDlss()'); };
       scope.resetWarp = function () { lua('resetWarp()'); };
       scope.resetRt = function () { lua('resetRt()'); };
+      scope.retryRt = function () { lua('retryRt()'); };
       scope.rtStatus = function () {
         var r = scope.st && scope.st.rt;
         if (!r || !r.known) return {text: 'Needs the 3.0.9 installer', tone: 'warn'};
@@ -136,6 +137,8 @@ angular.module('beamng.apps')
         if (r.on) return {text: 'On', tone: 'on'};
         if (r.values.RTEnabled && r.note && r.note !== 'off') return {text: r.note, tone: 'warn'};
         if (r.crash) return {text: 'Closed the game last time', tone: 'warn'};
+        if (r.failed) return {text: 'Switched itself off', tone: 'warn'};
+        if (!r.inLevel) return {text: 'Off (load a map to use it)', tone: 'off'};
         return {text: 'Off', tone: 'off'};
       };
       scope.setOverlay = function (v) { lua('setOverlay(' + (v ? 'true' : 'false') + ')'); };
