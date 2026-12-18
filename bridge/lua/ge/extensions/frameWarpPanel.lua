@@ -9,7 +9,7 @@
 local M = {}
 
 local TAG = 'FrameWarp'
-local VERSION = '3.0.11'
+local VERSION = '3.0.12'
 local DIR = '/settings/framewarp/'
 local STATUS_FILE = DIR .. 'fw_status.json'
 local REQUEST_FILE = DIR .. 'fw_request.json'
@@ -89,7 +89,7 @@ for _, o in ipairs(warp) do warpByKey[o.key] = o end
 -- effect, with Vortigern's motion vectors. The hub turns the two effects on and sets them; it reports them as hub.rt.
 local rtOpts = {
   {key = 'RTEnabled', field = 'enabled', kind = 'bool', label = 'Ray-traced lighting', default = false,
-    help = 'Traces rays through what is on screen for bounce light and reflections. It starts off each time BeamNG starts, and the first time on can take a minute while ReShade builds it.'},
+    help = 'Traces rays through what is on screen for bounce light and reflections. It starts off each time BeamNG starts, and turns on in three steps over about six seconds.'},
   {key = 'RTMode', field = 'mode', kind = 'choice', label = 'Mode', default = 1, parent = 'RTEnabled',
     choices = {{1, 'Bounce light'}, {0, 'Reflections'}}},
   {key = 'RTQuality', field = 'quality', kind = 'choice', label = 'Quality', default = 1, parent = 'RTEnabled',

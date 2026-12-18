@@ -35,7 +35,7 @@ extern "C" __declspec(dllexport) const char* DESCRIPTION =
 
 namespace {
 
-constexpr const char* kHubVersion = "3.0.11";
+constexpr const char* kHubVersion = "3.0.12";
 
 // ------------------------------------------------------------------------------------------------
 // Reflex2Warp settings layouts
@@ -486,6 +486,131 @@ bool rt_park(bool park) {
     }
     return changed;
 }
+// ReShade's preset remembers which effects were on and builds those effects as soon as it loads them. Before ReShade
+// reads it (this add-on loads when the game creates its graphics device, before the first frame), take the two ray
+// tracing techniques out of its list, so only the panel ever turns them on, and only in steps. Also put the depth
+// settings for the two effects in the preset, so turning ray tracing on never needs ReShade to rebuild them.
+std::wstring reshade_preset_path() {
+    const std::wstring ini = g_bin64 + L"ReShade.ini";
+    auto full = [&](std::wstring v) {
+        while (!v.empty() && (v.back() == L' ' || v.back() == L'"')) v.pop_back();
+        while (!v.empty() && (v.front() == L' ' || v.front() == L'"')) v.erase(v.begin());
+        if (v.empty()) return v;
+        if (v.size() > 1 && (v[1] == L':' || (v[0] == L'\\' && v[1] == L'\\'))) return v;
+        while (v.size() > 1 && v[0] == L'.' && (v[1] == L'\\' || v[1] == L'/')) v.erase(0, 2);
+        return g_bin64 + v;
+    };
+    auto is_preset = [&](const std::wstring& path) {
+        if (path.size() < 4) return false;
+        std::wstring ext = path.substr(path.size() - 4);
+        for (wchar_t& c : ext) c = wchar_t(towlower(c));
+        if (ext != L".ini" && ext != L".txt") return false;
+        std::string text;
+        return !exists(path) || (read_file(path, text) && text.find("Techniques=") != std::string::npos);
+    };
+    const std::wstring startup = full(ini_get(ini, L"GENERAL", L"StartupPresetPath", L""));
+    if (!startup.empty() && is_preset(startup)) return startup;
+    const std::wstring current = full(ini_get(ini, L"GENERAL", L"PresetPath", L""));
+    if (!current.empty() && is_preset(current)) return current;
+    return g_bin64 + L"ReShadePreset.ini";
+}
+bool rt_is_ours(const std::string& item) {
+    for (const char* n : {"NGLighting", "vort_MotionEffects"}) {
+        const size_t len = std::strlen(n);
+        if (item == n || (item.compare(0, len, n) == 0 && item.size() > len && item[len] == '@')) return true;
+    }
+    return false;
+}
+void rt_prepare_preset(int reversed, int upside) {
+    const std::wstring path = reshade_preset_path();
+    std::string text;
+    const bool had = exists(path) && read_file(path, text);
+    std::vector<std::string> lines;
+    for (size_t i = 0; i <= text.size();) {
+        size_t e = text.find('\n', i);
+        if (e == std::string::npos) e = text.size();
+        std::string l = text.substr(i, e - i);
+        if (!l.empty() && l.back() == '\r') l.pop_back();
+        if (e < text.size() || !l.empty()) lines.push_back(l);
+        i = e + 1;
+    }
+    auto split = [](const std::string& v) {
+        std::vector<std::string> out;
+        size_t i = 0;
+        while (i <= v.size()) {
+            size_t e = v.find(',', i);
+            if (e == std::string::npos) e = v.size();
+            if (e > i) out.push_back(v.substr(i, e - i));
+            i = e + 1;
+        }
+        return out;
+    };
+    const std::string defs_ours[2] = {std::string("RESHADE_DEPTH_INPUT_IS_REVERSED=") + (reversed ? "1" : "0"),
+                                      std::string("RESHADE_DEPTH_INPUT_IS_UPSIDE_DOWN=") + (upside ? "1" : "0")};
+    auto merged_defs = [&](const std::string& value) {
+        std::string out;
+        for (const std::string& d : split(value)) {
+            if (d.rfind("RESHADE_DEPTH_INPUT_IS_REVERSED", 0) == 0 || d.rfind("RESHADE_DEPTH_INPUT_IS_UPSIDE_DOWN", 0) == 0) continue;
+            out += d + ",";
+        }
+        return out + defs_ours[0] + "," + defs_ours[1];
+    };
+    std::string section;
+    bool techniques_seen = false, removed = false;
+    bool defs_done[2] = {false, false};
+    const char* fx_names[2] = {"NGLighting.fx", "vort_Motion.fx"};
+    std::vector<std::string> out;
+    auto finish_section = [&]() {
+        for (int k = 0; k < 2; ++k)
+            if (section == fx_names[k] && !defs_done[k]) { out.push_back("PreprocessorDefinitions=" + merged_defs("")); defs_done[k] = true; }
+    };
+    for (const std::string& l : lines) {
+        if (!l.empty() && l[0] == '[') {
+            finish_section();
+            const size_t close = l.find(']');
+            section = close == std::string::npos ? l.substr(1) : l.substr(1, close - 1);
+            out.push_back(l);
+            continue;
+        }
+        if (section.empty() && l.rfind("Techniques=", 0) == 0) {
+            techniques_seen = true;
+            std::string keep;
+            for (const std::string& t : split(l.substr(11))) {
+                if (rt_is_ours(t)) { removed = true; continue; }
+                keep += (keep.empty() ? "" : ",") + t;
+            }
+            out.push_back("Techniques=" + keep);
+            continue;
+        }
+        bool replaced = false;
+        for (int k = 0; k < 2; ++k)
+            if (section == fx_names[k] && l.rfind("PreprocessorDefinitions=", 0) == 0) {
+                out.push_back("PreprocessorDefinitions=" + merged_defs(l.substr(24)));
+                defs_done[k] = true;
+                replaced = true;
+            }
+        if (!replaced) out.push_back(l);
+    }
+    finish_section();
+    if (!techniques_seen) out.insert(out.begin(), "Techniques=");
+    for (int k = 0; k < 2; ++k)
+        if (!defs_done[k]) {
+            out.push_back("");
+            out.push_back(std::string("[") + fx_names[k] + "]");
+            out.push_back("PreprocessorDefinitions=" + merged_defs(""));
+        }
+    std::string result;
+    for (const std::string& l : out) result += l + "\r\n";
+    std::string old_norm;
+    for (const std::string& l : lines) old_norm += l + "\r\n";
+    if (had && result == old_norm) return;
+    if (write_file_atomic(path, result))
+        log(reshade::log::level::info, "ray tracing: %s ReShade's preset so it starts off%s", had ? "updated" : "created",
+            removed ? " (it had the ray tracing effects on)" : "");
+    else
+        log(reshade::log::level::warning, "ray tracing: couldn't update ReShade's preset");
+}
+
 void rt_load() {
     const std::wstring ini = hub_ini();
     auto num = [&](const wchar_t* k, double def) {
@@ -753,20 +878,6 @@ void on_reshade_present(reshade::api::effect_runtime* rt) {
         std::lock_guard<std::mutex> lock(g_rt_mutex);
         g_rt_note = "off";
         return;
-    }
-    if (want.enabled && !g_rt_active) {
-        // First time on in this session: put the effect files back and have ReShade load them.
-        g_rt_active = true;
-        if (rt_park(false)) {
-            log(reshade::log::level::info, "ray tracing: loading the effects");
-            rt_guard_write("loading the ray tracing effects");
-            rt->reload_effect_next_frame(nullptr);
-            a->gen = gen;
-            a->retry_at = GetTickCount64() + 1000;
-            std::lock_guard<std::mutex> lock(g_rt_mutex);
-            g_rt_note = "loading the effects (the first time can take a minute)";
-            return;
-        }
     }
     a->gen = gen;
     rt_apply(rt, *a, want);
@@ -1216,8 +1327,17 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved) {
             g_layouts.push_back(make_layout("Reflex2Warp 0.6", kLayoutNext, std::size(kLayoutNext)));
             find_folders();
             rt_load();
-            rt_park(true);  // before ReShade looks for effects, which it does on the first frame
+            rt_park(false);  // 3.0.10 and 3.0.11 kept the effects renamed; ReShade now compiles them at start (it builds nothing)
             g_rt_installed = rt_files_present();
+            g_rt_active = true;
+            if (g_rt_installed) {
+                RtState st;
+                {
+                    std::lock_guard<std::mutex> lock(g_rt_mutex);
+                    st = g_rt;
+                }
+                rt_prepare_preset(st.reversed, st.upside);
+            }
             g_next_locate = GetTickCount64() + 1500;
             reshade::register_event<reshade::addon_event::present>(on_present);
             reshade::register_event<reshade::addon_event::destroy_swapchain>(on_destroy_swapchain);
