@@ -36,7 +36,33 @@ internal static class V3
 			"LodKey=" + PanelKey + "\r\n" +
 			"LodShift=0\r\n" +
 			"LodCtrl=1\r\n" +
-			"Rtx50=" + (rtx50 ? 1 : 0) + "\r\n";
+			"Rtx50=" + (rtx50 ? 1 : 0) + "\r\n" +
+			"Version=" + AppVersion + "\r\n";
+	}
+
+	// The version of the Frame Warp add-on in Bin64: from FrameWarpHub.ini (3.0.11 on), or else from the version
+	// text inside FrameWarpHub.addon64. Null when there's no add-on.
+	public static string InstalledVersion(string bin64)
+	{
+		if (bin64 == null) return null;
+		string hub = Path.Combine(bin64, "FrameWarpHub.addon64");
+		if (!File.Exists(hub)) return null;
+		try
+		{
+			string ini = Path.Combine(bin64, "FrameWarpHub.ini");
+			if (File.Exists(ini))
+			{
+				Match m = Regex.Match(File.ReadAllText(ini), @"^Version=(\d+\.\d+\.\d+)\s*$", RegexOptions.Multiline);
+				if (m.Success) return m.Groups[1].Value;
+			}
+			string text = Encoding.ASCII.GetString(File.ReadAllBytes(hub));
+			Match b = Regex.Match(text, "\0(3\\.\\d+\\.\\d+)\0");
+			if (b.Success) return b.Groups[1].Value;
+		}
+		catch (Exception)
+		{
+		}
+		return "an older version";
 	}
 
 	// NGX only looks for nvngx_latewarp.dll in the folder the game's DLSS loads from. With DLSS 5 (ZipNativeDLSS) that

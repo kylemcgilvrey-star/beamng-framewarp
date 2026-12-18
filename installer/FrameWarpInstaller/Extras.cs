@@ -86,8 +86,23 @@ public static class Extras
 
 	public static void InstallHub(string bin64, Manifest manifest, Action<string> log)
 	{
-		WriteResource("FrameWarpHub.addon64", Path.Combine(bin64, "FrameWarpHub.addon64"));
+		string hubPath = Path.Combine(bin64, "FrameWarpHub.addon64");
+		WriteResource("FrameWarpHub.addon64", hubPath);
 		manifest.Add("file:FrameWarpHub.addon64");
+		// Read it back: if Windows kept the old file (the game or another app still had it open), say so now
+		// rather than leaving the old version in place without a word.
+		byte[] expected;
+		using (Stream s = Assembly.GetExecutingAssembly().GetManifestResourceStream("FrameWarpHub.addon64"))
+		using (MemoryStream ms = new MemoryStream())
+		{
+			s.CopyTo(ms);
+			expected = ms.ToArray();
+		}
+		if (!File.ReadAllBytes(hubPath).SequenceEqual(expected))
+		{
+			throw new Exception("FrameWarpHub.addon64 in Bin64 wasn't replaced. Close BeamNG and anything else using the game folder, then click Reinstall.");
+		}
+		log("Checked: the Frame Warp add-on in Bin64 is now version " + V3.AppVersion);
 		string text = Installer.UserFolder(bin64);
 		File.WriteAllText(Path.Combine(bin64, "FrameWarpHub.ini"), V3.HubIni(text), new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
 		manifest.Add("file:FrameWarpHub.ini");
