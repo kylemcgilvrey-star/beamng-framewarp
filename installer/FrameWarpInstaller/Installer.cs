@@ -565,7 +565,10 @@ public class Installer
 		{
 			throw new Exception("The Reflex2Warp download was missing files.");
 		}
-		V3.ConfigureReflex2Warp(bin64, ui.Log);
+		if (V3.ConfigureReflex2Warp(bin64, ui.Log))
+		{
+			manifest.Add("file:Reflex2Warp.ini");
+		}
 	}
 
 	private async Task InstallRuntime(string bin64, string temp, Manifest manifest, CancellationToken ct)
@@ -920,6 +923,7 @@ public class Installer
 				ui.Log("Restored your previous " + item3);
 			}
 		}
+		V3.TidyAfterUninstall(bin64, manifest.Has("file:ReShade.ini"), ui.Log);
 		string path4 = Path.Combine(bin64, "FrameWarpInstaller.manifest.txt");
 		if (File.Exists(path4))
 		{

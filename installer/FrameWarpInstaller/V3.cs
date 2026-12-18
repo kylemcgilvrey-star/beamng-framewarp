@@ -10,7 +10,7 @@ namespace FrameWarpInstaller;
 // What changed in 3.0: the in-game panel (F3), keys that don't clash with BeamNG, and a pinned Reflex2Warp release.
 internal static class V3
 {
-	public const string AppVersion = "3.0.0";
+	public const string AppVersion = "3.0.1";
 
 	// The Reflex2Warp release the in-game panel's live settings are tested against.
 	public const string Reflex2WarpTag = "v0.5.0";
@@ -37,11 +37,13 @@ internal static class V3
 	}
 
 	// Reflex2Warp.ini: carry over settings that older versions kept in ReShade.ini, and move the on/off key off F8.
-	public static void ConfigureReflex2Warp(string bin64, Action<string> log)
+	// Returns true when it created Reflex2Warp.ini, so uninstall knows the file is ours to remove.
+	public static bool ConfigureReflex2Warp(string bin64, Action<string> log)
 	{
 		string ini = Path.Combine(bin64, "Reflex2Warp.ini");
+		bool created = !File.Exists(ini);
 		List<string> lines;
-		if (File.Exists(ini))
+		if (!created)
 		{
 			lines = File.ReadAllLines(ini).ToList();
 		}
@@ -70,6 +72,7 @@ internal static class V3
 			log("Frame Warp on/off moved to F4 (BeamNG uses F8 for its camera)");
 		}
 		File.WriteAllLines(ini, lines, Utf8);
+		return created;
 	}
 
 	// ReShade's menu key: Home is BeamNG's "recover vehicle", so 2.x installs move to Shift+F3. A key the player picked
@@ -143,5 +146,43 @@ internal static class V3
 	{
 		Match m = Regex.Match(json ?? "", "\"tag_name\"\\s*:\\s*\"v?([0-9]+(?:\\.[0-9]+){1,3})");
 		return m.Success && System.Version.TryParse(m.Groups[1].Value, out Version v) ? v : null;
+	}
+
+	// After uninstall: remove what ReShade made for us, but only when this installer set ReShade up (it wrote
+	// ReShade.ini). A shader folder that holds any file is the player's, so it stays. Empty folders left by
+	// any Frame Warp version go too.
+	public static void TidyAfterUninstall(string bin64, bool ourReShade, Action<string> log)
+	{
+		try
+		{
+			if (ourReShade)
+			{
+				foreach (string f in Directory.GetFiles(bin64, "ReShade*.log"))
+				{
+					File.Delete(f);
+				}
+				RemoveIfEmpty(Path.Combine(bin64, "reshade-shaders"), log);
+			}
+			RemoveIfEmpty(Path.Combine(bin64, "FrameWarp-Licenses"), log);
+		}
+		catch (Exception ex)
+		{
+			log("Couldn't tidy every leftover folder (" + ex.Message + ")");
+		}
+	}
+
+	private static void RemoveIfEmpty(string dir, Action<string> log)
+	{
+		if (!Directory.Exists(dir))
+		{
+			return;
+		}
+		if (Directory.GetFiles(dir, "*", SearchOption.AllDirectories).Length > 0)
+		{
+			log("Left " + Path.GetFileName(dir) + " in place because it has files in it");
+			return;
+		}
+		Directory.Delete(dir, recursive: true);
+		log("Removed the empty " + Path.GetFileName(dir) + " folder");
 	}
 }

@@ -32,7 +32,7 @@ extern "C" __declspec(dllexport) const char* DESCRIPTION =
 
 namespace {
 
-constexpr const char* kHubVersion = "3.0.0";
+constexpr const char* kHubVersion = "3.0.1";
 
 // ------------------------------------------------------------------------------------------------
 // Reflex2Warp settings layouts
@@ -234,6 +234,7 @@ void find_folders() {
 // ------------------------------------------------------------------------------------------------
 std::mutex g_mutex;               // guards everything below
 uint8_t* g_block = nullptr;       // Reflex2Warp's Settings, when found
+HMODULE g_r2w = nullptr;          // the reflex2warp.addon64 that g_block lives in
 const Layout* g_layout = nullptr;
 std::string g_live_reason = "Reflex2Warp not loaded yet";
 std::vector<Layout> g_layouts;
@@ -341,6 +342,7 @@ bool locate() {
     }
     if (matches == 1) {
         g_block = found;
+        g_r2w = r2w;
         g_layout = found_layout;
         g_live_reason.clear();
         log(reshade::log::level::info, "found Reflex2Warp's settings (%s layout); the in-game panel changes them live", found_layout->name);
@@ -455,6 +457,19 @@ void poll_request() {
     }
 }
 
+// True while g_block still points into a loaded Reflex2Warp. ReShade can unload and reload add-ons (BeamNG makes
+// more than one device at startup), so never touch the block once its module is gone. Call with g_mutex held.
+bool block_alive() {
+    if (!g_block) return false;
+    if (GetModuleHandleW(L"reflex2warp.addon64") != g_r2w) {
+        g_block = nullptr;
+        g_r2w = nullptr;
+        g_live_reason = "Reflex2Warp was reloaded - looking for its settings again";
+        return false;
+    }
+    return true;
+}
+
 // ------------------------------------------------------------------------------------------------
 // Present thread: hotkey, frame counter, applying values
 // ------------------------------------------------------------------------------------------------
@@ -462,7 +477,9 @@ std::atomic<long long> g_presents{0};
 std::atomic<long long> g_panel_seq{0};
 std::atomic<bool> g_status_now{false};
 std::atomic<bool> g_running{false};
-std::thread g_worker;
+std::mutex g_thread_mutex;
+HANDLE g_thread = nullptr;
+void start_worker();
 bool g_key_down = false;
 ULONGLONG g_next_locate = 0;
 
@@ -477,6 +494,7 @@ bool down(int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; }
 void on_present(reshade::api::command_queue*, reshade::api::swapchain*, const reshade::api::rect*, const reshade::api::rect*, uint32_t,
                 const reshade::api::rect*) {
     g_presents.fetch_add(1, std::memory_order_relaxed);
+    start_worker();  // first present (or first after a device was destroyed): never from DllMain
 
     const bool key = down(g_panel_key) && down(VK_SHIFT) == g_panel_shift && down(VK_CONTROL) == g_panel_ctrl && !down(VK_MENU);
     if (key && !g_key_down && game_in_foreground()) {
@@ -486,6 +504,7 @@ void on_present(reshade::api::command_queue*, reshade::api::swapchain*, const re
     g_key_down = key;
 
     std::lock_guard<std::mutex> lock(g_mutex);
+    block_alive();
     if (!g_block && GetTickCount64() >= g_next_locate) {
         // Reflex2Warp reads its ini on its first present; give it a moment, then look (and retry every few seconds).
         locate();
@@ -532,12 +551,13 @@ void write_status(double fps) {
     s += line;
 
     std::lock_guard<std::mutex> lock(g_mutex);
+    block_alive();
     std::snprintf(line, sizeof(line), "\"live\":%s,\n\"layout\":\"%s\",\n\"liveReason\":\"%s\",\n\"appliedSeq\":%lld,\n", g_block ? "true" : "false",
                   g_layout ? g_layout->name : "", json_escape(g_live_reason).c_str(), g_applied_seq);
     s += line;
     s += "\"settings\":{";
     bool first = true;
-    if (g_block) {
+    if (block_alive()) {
         for (size_t i = 0; i < g_layout->count; ++i) {
             const Field& f = g_layout->fields[i];
             if (f.key[0] == '#') continue;
@@ -587,6 +607,57 @@ void worker() {
     }
 }
 
+// The worker holds its own reference to this DLL and drops it as it exits (FreeLibraryAndExitThread), so the DLL can
+// never be unmapped under a running worker, and DllMain never has to wait for it. (Waiting for a thread inside
+// DllMain deadlocks on the loader lock: that was the 3.0 startup freeze.)
+DWORD WINAPI worker_main(LPVOID) {
+    worker();
+    FreeLibraryAndExitThread(g_module, 0);
+    return 0;
+}
+
+void start_worker() {
+    if (g_running.load(std::memory_order_relaxed)) return;
+    std::lock_guard<std::mutex> lock(g_thread_mutex);
+    if (g_running) return;
+    if (g_thread) {
+        // An earlier worker was told to stop; let it finish first.
+        if (WaitForSingleObject(g_thread, 0) != WAIT_OBJECT_0) return;
+        CloseHandle(g_thread);
+        g_thread = nullptr;
+    }
+    HMODULE self = nullptr;
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, reinterpret_cast<LPCWSTR>(&worker_main), &self)) return;
+    g_running = true;
+    g_thread = CreateThread(nullptr, 0, worker_main, nullptr, 0, nullptr);
+    if (!g_thread) {
+        g_running = false;
+        FreeLibrary(self);
+    }
+}
+
+// Called when a device or swap chain goes away, before ReShade unloads add-ons. Not under the loader lock.
+void stop_worker() {
+    std::lock_guard<std::mutex> lock(g_thread_mutex);
+    g_running = false;
+    if (g_thread && GetThreadId(g_thread) != GetCurrentThreadId()) {
+        if (WaitForSingleObject(g_thread, 2000) == WAIT_OBJECT_0) {
+            CloseHandle(g_thread);
+            g_thread = nullptr;
+        }
+    }
+    std::lock_guard<std::mutex> lock2(g_mutex);
+    g_block = nullptr;  // Reflex2Warp may be unloaded next; find it again on the next present
+    g_r2w = nullptr;
+    g_pending.clear();
+    g_next_locate = GetTickCount64() + 1500;
+}
+
+void on_destroy_device(reshade::api::device*) { stop_worker(); }
+void on_destroy_swapchain(reshade::api::swapchain*, bool resize) {
+    if (!resize) stop_worker();
+}
+
 }  // namespace
 
 BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved) {
@@ -599,14 +670,17 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved) {
             find_folders();
             g_next_locate = GetTickCount64() + 1500;
             reshade::register_event<reshade::addon_event::present>(on_present);
-            g_running = true;
-            g_worker = std::thread(worker);
+            reshade::register_event<reshade::addon_event::destroy_swapchain>(on_destroy_swapchain);
+            reshade::register_event<reshade::addon_event::destroy_device>(on_destroy_device);
+            // No thread here: it starts on the first present, outside the loader lock.
             log(reshade::log::level::info, "version %s, BeamNG user folder %s", kHubVersion, utf8(g_user).c_str());
             break;
         case DLL_PROCESS_DETACH:
             if (reserved) break;  // the process is ending: threads are already gone
+            // Never wait here. A running worker holds a reference to this DLL, so reaching this point means it has exited.
             g_running = false;
-            if (g_worker.joinable()) g_worker.join();
+            reshade::unregister_event<reshade::addon_event::destroy_device>(on_destroy_device);
+            reshade::unregister_event<reshade::addon_event::destroy_swapchain>(on_destroy_swapchain);
             reshade::unregister_event<reshade::addon_event::present>(on_present);
             reshade::unregister_addon(module);
             break;
