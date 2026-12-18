@@ -234,7 +234,8 @@
         <div class="note warn" ng-if="st.rt.installed && st.rt.crash && !st.rt.on">The game closed last time {{st.rt.crash == 'running' ? 'while ray tracing was on' : 'during ' + st.rt.crash}}<span ng-if="st.rt.fault"> ({{st.rt.fault}})</span>. <span ng-if="st.rt.crashes >= 2">That has happened {{st.rt.crashes}} times in a row, so ray tracing may not work on this PC. </span>Quality is back on Low. ReShade.log in the Bin64 folder says what went wrong.
           <div class="btn" style="margin-top:8px" ng-if="st.rt.needsRetry" ng-click="retryRt()">{{st.rt.crashes >= 2 ? 'Try anyway' : 'Try again at Low quality'}}</div></div>
         <div class="note warn" ng-if="st.rt.installed && !st.rt.crash && st.rt.failed && !st.rt.on">It switched itself off: {{st.rt.failed}}.</div>
-        <div class="note dim" ng-if="st.rt.installed && !st.rt.crash && !st.rt.failed && !st.rt.inLevel">Load a map to turn it on. Menus have no 3D scene for it to trace.</div>
+        <div class="note warn" ng-if="st.rt.installed && !st.rt.crash && !st.rt.failed && st.rt.needsFgOff">Needs DLSS frame generation off. Every try with frame generation on closed the game. Turn frame generation off in the DLSS 5 tab, restart BeamNG, then turn ray tracing on in a map.</div>
+        <div class="note dim" ng-if="st.rt.installed && !st.rt.crash && !st.rt.failed && !st.rt.needsFgOff && !st.rt.inLevel">Load a map to turn it on. Menus have no 3D scene for it to trace.</div>
         <div ng-if="st.rt.installed">
           <div class="row" ng-repeat="o in st.options.rt track by o.key" ng-if="visible('rt', o)">
             <div ng-if="o.kind=='bool'" class="line">

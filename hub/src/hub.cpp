@@ -35,7 +35,7 @@ extern "C" __declspec(dllexport) const char* DESCRIPTION =
 
 namespace {
 
-constexpr const char* kHubVersion = "3.0.14";
+constexpr const char* kHubVersion = "3.0.15";
 
 // ------------------------------------------------------------------------------------------------
 // Reflex2Warp settings layouts
@@ -574,70 +574,6 @@ bool rt_park(bool park) {
     }
     return changed;
 }
-// The preset ReShade loads at start: StartupPresetPath, else PresetPath, else Bin64\ReShadePreset.ini (as ReShade does).
-std::wstring reshade_preset_path() {
-    const std::wstring ini = g_bin64 + L"ReShade.ini";
-    auto full = [&](std::wstring v) {
-        while (!v.empty() && (v.back() == L' ' || v.back() == L'"')) v.pop_back();
-        while (!v.empty() && (v.front() == L' ' || v.front() == L'"')) v.erase(v.begin());
-        if (v.empty()) return v;
-        if (v.size() > 1 && (v[1] == L':' || (v[0] == L'\\' && v[1] == L'\\'))) return v;
-        while (v.size() > 1 && v[0] == L'.' && (v[1] == L'\\' || v[1] == L'/')) v.erase(0, 2);
-        return g_bin64 + v;
-    };
-    auto is_preset = [&](const std::wstring& path) {
-        if (path.size() < 4) return false;
-        std::wstring ext = path.substr(path.size() - 4);
-        for (wchar_t& c : ext) c = wchar_t(towlower(c));
-        if (ext != L".ini" && ext != L".txt") return false;
-        std::string text;
-        return !exists(path) || (read_file(path, text) && text.find("Techniques=") != std::string::npos);
-    };
-    const std::wstring startup = full(ini_get(ini, L"GENERAL", L"StartupPresetPath", L""));
-    if (!startup.empty() && is_preset(startup)) return startup;
-    const std::wstring current = full(ini_get(ini, L"GENERAL", L"PresetPath", L""));
-    if (!current.empty() && is_preset(current)) return current;
-    return g_bin64 + L"ReShadePreset.ini";
-}
-bool rt_is_ours(const std::string& item) {
-    for (const char* n : {"NGLighting", "vort_MotionEffects"}) {
-        const size_t len = std::strlen(n);
-        if (item == n || (item.compare(0, len, n) == 0 && item.size() > len && item[len] == '@')) return true;
-    }
-    return false;
-}
-// Can the two effects stay in place at start? Only when ReShade skips effects that are off
-// (SkipLoadingDisabledEffects=1, which the installer sets) and its preset has a technique list without them, because
-// ReShade skips nothing when that list is empty. Reads only: the installer writes these settings while the game is closed.
-bool rt_skip_mode_ready() {
-    const std::wstring skip = ini_get(g_bin64 + L"ReShade.ini", L"GENERAL", L"SkipLoadingDisabledEffects", L"0");
-    if (skip != L"1" && skip != L"true") return false;
-    std::string text;
-    if (!read_file(reshade_preset_path(), text)) return false;
-    size_t i = 0;
-    while (i < text.size()) {
-        size_t e = text.find('\n', i);
-        if (e == std::string::npos) e = text.size();
-        std::string l = text.substr(i, e - i);
-        if (!l.empty() && l.back() == '\r') l.pop_back();
-        if (!l.empty() && l[0] == '[') return false;  // no list before the first section
-        if (l.rfind("Techniques=", 0) == 0) {
-            const std::string v = l.substr(11);
-            if (v.empty()) return false;
-            size_t a = 0;
-            while (a <= v.size()) {
-                size_t b = v.find(',', a);
-                if (b == std::string::npos) b = v.size();
-                if (rt_is_ours(v.substr(a, b - a))) return false;
-                a = b + 1;
-            }
-            return true;
-        }
-        i = e + 1;
-    }
-    return false;
-}
-
 void rt_load() {
     const std::wstring ini = hub_ini();
     auto num = [&](const wchar_t* k, double def) {
@@ -977,13 +913,23 @@ void on_reshade_present(reshade::api::effect_runtime* rt) {
         g_rt_note = "off";
         return;
     }
-    if (want.enabled && !g_rt_skip_mode) {
-        // ReShade wasn't set to skip the effects at start (or its preset lost its technique list), so loading them now
-        // would make ReShade reload every effect mid-game, which is where it crashed in 3.0.10 to 3.0.13. Don't.
-        a->gen = gen;
-        rt_fail(rt, *a, g_rt_installed ? "run the Frame Warp installer once (Reinstall / Update) with the game closed to finish setting it up"
-                                       : "not installed");
-        return;
+    if (want.enabled && !g_rt_active) {
+        // First time on in this session: put the files back and have ReShade load them. The panel allows this only
+        // in a loaded map with frame generation off (every attempt with frame generation on crashed).
+        g_rt_active = true;
+        if (rt_park(false)) {
+            log(reshade::log::level::info, "ray tracing: loading the effects (ReShade reloads every effect)");
+            DeleteFileW(g_crash_path);
+            g_crash_seq = 0;
+            rt_guard_write("loading the ray tracing effects");
+            g_rt_watch = true;
+            rt->reload_effect_next_frame(nullptr);
+            a->gen = gen;
+            a->retry_at = GetTickCount64() + 1000;
+            std::lock_guard<std::mutex> lock(g_rt_mutex);
+            g_rt_note = "loading the effects";
+            return;
+        }
     }
     a->gen = gen;
     rt_apply(rt, *a, want);
@@ -1435,13 +1381,13 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved) {
             find_folders();
             rt_load();
             g_veh = AddVectoredExceptionHandler(0, crash_veh);
-            // When ReShade is set to skip effects that are off, the two can stay in place: ReShade lists them at start
-            // without building anything, and they're loaded one at a time when ray tracing is turned on. Otherwise
-            // keep them renamed until then, so ReShade never builds them while BeamNG starts.
-            g_rt_skip_mode = rt_files_present() && rt_skip_mode_ready();
-            rt_park(!g_rt_skip_mode);
+            // Keep the effects renamed until ray tracing is turned on. Every start where ReShade could see them
+            // (3.0.9, 3.0.12 and 3.0.14, even with ReShade set to skip them) ended in a black or frozen window, with
+            // Streamline reporting an exception on the first frames; every start with them renamed worked.
+            g_rt_skip_mode = false;
+            rt_park(true);
             g_rt_installed = rt_files_present();
-            g_rt_active = g_rt_skip_mode;
+            g_rt_active = false;
             g_next_locate = GetTickCount64() + 1500;
             reshade::register_event<reshade::addon_event::present>(on_present);
             reshade::register_event<reshade::addon_event::destroy_swapchain>(on_destroy_swapchain);
@@ -1451,10 +1397,7 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved) {
             reshade::register_event<reshade::addon_event::destroy_effect_runtime>(on_destroy_effect_runtime);
             // No thread here: it starts on the first present, outside the loader lock.
             log(reshade::log::level::info, "version %s, BeamNG user folder %s", kHubVersion, utf8(g_user).c_str());
-            if (g_rt_installed)
-                log(reshade::log::level::info, "ray tracing is installed and off; %s", g_rt_skip_mode
-                    ? "ReShade skips it at start and loads it one effect at a time when it's turned on"
-                    : "its files stay renamed until it's turned on (run the installer once to let ReShade skip it instead)");
+            if (g_rt_installed) log(reshade::log::level::info, "ray tracing is installed and off; its files stay renamed until it's turned on");
             break;
         case DLL_PROCESS_DETACH:
             if (reserved) break;  // the process is ending: threads are already gone

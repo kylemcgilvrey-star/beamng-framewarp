@@ -145,8 +145,6 @@ public static class Extras
 			("STYLE", "ScrollbarRounding", "6"),
 			("STYLE", "Alpha", "1")
 		};
-		// With ray tracing, ReShade skips effects that are off, so its "Load all effects" button stays visible.
-		if (bin64 != null && RayTracing.Installed(bin64)) list2.RemoveAll(x => x.Item2 == "ShowForceLoadEffectsButton");
 		(string, string)[] palette = Palette;
 		for (int i = 0; i < palette.Length; i++)
 		{

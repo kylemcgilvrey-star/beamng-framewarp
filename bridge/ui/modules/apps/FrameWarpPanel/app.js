@@ -138,6 +138,7 @@ angular.module('beamng.apps')
         if (r.values.RTEnabled && r.note && r.note !== 'off') return {text: r.note, tone: 'warn'};
         if (r.crash) return {text: 'Closed the game last time', tone: 'warn'};
         if (r.failed) return {text: 'Switched itself off', tone: 'warn'};
+        if (r.needsFgOff) return {text: 'Off (needs frame generation off)', tone: 'off'};
         if (!r.inLevel) return {text: 'Off (load a map to use it)', tone: 'off'};
         return {text: 'Off', tone: 'off'};
       };

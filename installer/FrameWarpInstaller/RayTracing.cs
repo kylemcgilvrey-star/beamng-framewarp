@@ -156,22 +156,21 @@ public static class RayTracing
 		PrepareReShade(bin64, log);
 	}
 
-	// A technique name that matches no effect. ReShade skips nothing when its preset's technique list is empty, so the
-	// list needs at least one entry for SkipLoadingDisabledEffects to keep the ray tracing effects unbuilt at start.
+	// A technique name 3.0.14 put in ReShade's preset; removed again from 3.0.15.
 	public const string Placeholder = "FrameWarpRayTracingOff@FrameWarpRayTracingOff.fx";
 
-	// Set ReShade up so the two effects are listed at start but not built, and are never turned on by its preset: the
-	// in-game panel loads and turns them on one at a time. Runs while the game is closed.
+	// Keep the two techniques out of ReShade's preset, so ReShade never turns them on by itself, and undo 3.0.14's
+	// ReShade settings. Runs while the game is closed.
 	public static void PrepareReShade(string bin64, Action<string> log)
 	{
 		string ini = Path.Combine(bin64, "ReShade.ini");
 		List<string> lines = File.Exists(ini) ? File.ReadAllLines(ini).ToList() : new List<string>();
-		// With skipping on, ReShade's overlay needs its "Load all effects" button to show other effects that are off.
-		bool overlay = SetKey(lines, "OVERLAY", "ShowForceLoadEffectsButton", "1");
-		if (SetKey(lines, "GENERAL", "SkipLoadingDisabledEffects", "1") | overlay)
+		// 3.0.14 set ReShade to skip effects that are off; BeamNG then didn't start for the owner. Put it back to
+		// ReShade's default. (The hub now keeps the ray tracing files renamed at start instead.)
+		if (SetKey(lines, "GENERAL", "SkipLoadingDisabledEffects", "0"))
 		{
 			File.WriteAllLines(ini, lines, new UTF8Encoding(false));
-			log("ReShade now skips effects that are off when the game starts, so ray tracing loads only when you turn it on");
+			log("Put ReShade's effect loading back to its default");
 		}
 		string preset = PresetPath(bin64, lines);
 		List<string> p = File.Exists(preset) ? File.ReadAllLines(preset).ToList() : new List<string>();
@@ -186,14 +185,14 @@ public static class RayTracing
 			foreach (string t in l.Substring(11).Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries))
 			{
 				if (IsOurs(t)) { removed = true; continue; }
+				if (t == Placeholder) continue;
 				keep.Add(t);
 			}
-			if (keep.Count == 0) keep.Add(Placeholder);
 			string now = "Techniques=" + string.Join(",", keep);
 			if (now != l) { p[i] = now; changed = true; }
 			break;
 		}
-		if (!seen) { p.Insert(0, "Techniques=" + Placeholder); changed = true; }
+		if (!seen && File.Exists(preset)) { p.Insert(0, "Techniques="); changed = true; }
 		if (changed)
 		{
 			File.WriteAllLines(preset, p, new UTF8Encoding(false));

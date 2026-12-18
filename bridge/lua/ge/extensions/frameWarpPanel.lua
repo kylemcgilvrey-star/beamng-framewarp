@@ -9,7 +9,7 @@
 local M = {}
 
 local TAG = 'FrameWarp'
-local VERSION = '3.0.14'
+local VERSION = '3.0.15'
 local DIR = '/settings/framewarp/'
 local STATUS_FILE = DIR .. 'fw_status.json'
 local REQUEST_FILE = DIR .. 'fw_request.json'
@@ -368,6 +368,12 @@ local function warpValue(o)
 end
 
 -- Ray tracing gate (see M.setRt).
+-- Frame generation as the game is running now (a change made in the panel applies at the next start).
+local function rtNeedsFgOff()
+  if not dlssInstalled() then return false end
+  local ok, v = pcall(function() return settings.getValue('BeamNGNativeFG') end)
+  return ok and (tonumber(v) or 1) > 1
+end
 local inLevel = false
 local rtRetryOk = false
 local RT_GUARD = '/settings/framewarp/rt_guard.txt'
@@ -593,6 +599,7 @@ local function state()
       fault = fresh and hub.rt ~= nil and type(hub.rt.fault) == 'string' and hub.rt.fault ~= '' and hub.rt.fault or nil,
       crashes = fresh and hub.rt ~= nil and tonumber(hub.rt.crashes) or 0,
       inLevel = inLevel,
+      needsFgOff = rtNeedsFgOff(),
       failed = fresh and hub.rt ~= nil and type(hub.rt.failed) == 'string' and hub.rt.failed ~= '' and hub.rt.failed or nil,
       needsRetry = rtCrashInfo() ~= nil and not rtRetryOk,
       values = {},
@@ -693,6 +700,10 @@ end
 local function rtBlockedReason(turningOn)
   if not turningOn then return nil end
   if not inLevel then return 'Load a map first: ray tracing can only be turned on while you drive' end
+  if rtNeedsFgOff() then
+    return 'Ray tracing needs DLSS frame generation off. Every try with frame generation on closed the game. '
+      .. 'Turn frame generation off in the DLSS 5 tab, restart BeamNG, then turn ray tracing on'
+  end
   if rtCrashInfo() and not rtRetryOk then return 'Ray tracing closed the game last time. Press "Try again at Low quality" first' end
   return nil
 end
@@ -1260,6 +1271,7 @@ local function rtStatusText(r)
   if r.values.RTEnabled and r.note and r.note ~= 'off' then return r.note, 'warn' end
   if r.crash then return 'Closed the game last time', 'warn' end
   if r.failed then return 'Switched itself off', 'warn' end
+  if r.needsFgOff then return 'Off (needs frame generation off)', 'off' end
   if not r.inLevel then return 'Off (load a map to use it)', 'off' end
   return 'Off', 'off'
 end
@@ -1388,6 +1400,11 @@ local function drawRt(st)
     ui.spacing()
   elseif r.failed and not r.on then
     ui.colored(ORANGE, 'It switched itself off: ' .. r.failed .. '.')
+    ui.spacing()
+  elseif r.needsFgOff then
+    ui.colored(ORANGE, 'Needs DLSS frame generation off.')
+    ui.dimWrapped('Every try with frame generation on closed the game. Turn frame generation off in the DLSS 5 tab, '
+      .. 'restart BeamNG, then turn ray tracing on in a map.')
     ui.spacing()
   elseif not r.inLevel then
     ui.dimWrapped('Load a map to turn it on. Menus have no 3D scene for it to trace.')
