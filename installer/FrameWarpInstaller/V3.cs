@@ -10,7 +10,7 @@ namespace FrameWarpInstaller;
 // What changed in 3.0: the in-game panel (F3), keys that don't clash with BeamNG, and a pinned Reflex2Warp release.
 internal static class V3
 {
-	public const string AppVersion = "3.0.7";
+	public const string AppVersion = "3.0.8";
 
 	// The Reflex2Warp release the in-game panel's live settings are tested against.
 	public const string Reflex2WarpTag = "v0.5.0";

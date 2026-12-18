@@ -9,7 +9,7 @@
 local M = {}
 
 local TAG = 'FrameWarp'
-local VERSION = '3.0.7'
+local VERSION = '3.0.8'
 local DIR = '/settings/framewarp/'
 local STATUS_FILE = DIR .. 'fw_status.json'
 local REQUEST_FILE = DIR .. 'fw_request.json'
@@ -1310,8 +1310,26 @@ drawLod = function(st, inPanel)
   ui.spacing()
   local byKey = {}
   for _, o in ipairs(st.options.lod) do byKey[o.key] = o end
-  drawGroups(GROUPS_LOD, byKey, l.values, M.lodSet)
-  if not l.level then ui.dimWrapped('Draw distance applies once a map is loaded.') end
+  local sts = l.status or {}
+  for _, g in ipairs(GROUPS_LOD) do
+    if ui.header(g.title .. '##' .. g.title, g.open) then
+      ui.spacing()
+      for _, k in ipairs(g.keys) do
+        local o, s = byKey[k], sts[k] or {}
+        if o and s.state == 'missing' then
+          ui.dim(o.label)
+          ui.dimWrapped(s.note)
+          ui.spacing()
+        elseif o then
+          row(o, l.values[k], function(v) M.lodSet(k, v) end)
+          if s.note then
+            if s.state == 'failed' then ui.colored(ORANGE, s.note) else ui.dimWrapped(s.note) end
+            ui.spacing()
+          end
+        end
+      end
+    end
+  end
   ui.spacing()
   if inPanel then
     if ui.button('Open as its own window (' .. st.hub.lodKey .. ')') then M.setLodOpen(true) end

@@ -165,6 +165,10 @@ angular.module('beamng.apps')
       scope.lodWindow = function () { lua('setLodOpen(true)'); };
       scope.lodGroups = ['Objects', 'Terrain', 'Vegetation', 'View'];
       scope.inGroup = function (o, g) { return o.group === g; };
+      scope.lodState = function (o) {
+        var s = scope.st && scope.st.lod && scope.st.lod.status;
+        return (s && s[o.key]) || {};
+      };
 
       // ---- status -------------------------------------------------------------------------------------------
       scope.perf = function () { return (scope.st && scope.st.perf) || {}; };

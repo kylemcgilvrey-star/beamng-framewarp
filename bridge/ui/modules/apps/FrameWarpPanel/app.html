@@ -43,6 +43,8 @@
     .fwp .name { color: #e8e8e8; }
     .fwp .val { color: #76b900; font-variant-numeric: tabular-nums; font-weight: 600; }
     .fwp .help { color: #7f858d; font-size: 11px; margin-top: 4px; line-height: 1.35; }
+    .fwp .help.warn { color: #ffb347; }
+    .fwp .name.dim { color: #6b7078; }
     .fwp .switch { width: 38px; height: 20px; border-radius: 10px; background: #3a3e44; position: relative; cursor: pointer; flex: none;
       transition: background .15s; }
     .fwp .switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%;
@@ -240,9 +242,10 @@
           <div ng-repeat="g in lodGroups">
             <div class="label">{{g}}</div>
             <div class="row" ng-repeat="o in st.options.lod track by o.key" ng-if="inGroup(o, g)">
-              <div class="line"><span class="name">{{o.label}}</span><span class="val">{{format(o, value('lod', o.key))}}</span></div>
-              <input type="range" fwp-range="o" fwp-group="'lod'">
-              <div class="help" ng-if="o.help">{{o.help}}</div>
+              <div class="line"><span class="name" ng-class="{dim: lodState(o).state=='missing'}">{{o.label}}</span><span class="val" ng-if="lodState(o).state!='missing'">{{format(o, value('lod', o.key))}}</span></div>
+              <input type="range" fwp-range="o" fwp-group="'lod'" ng-if="lodState(o).state!='missing'">
+              <div class="help" ng-if="o.help && lodState(o).state!='missing'">{{o.help}}</div>
+              <div class="help" ng-if="lodState(o).note" ng-class="{warn: lodState(o).state=='failed'}">{{lodState(o).note}}</div>
             </div>
           </div>
           <div class="btn" ng-click="lodWindow()">Open as its own window ({{st.hub.lodKey}})</div>

@@ -23,6 +23,10 @@ Turning frame generation on or off is saved and applied the next time BeamNG sta
 
 With frame generation on, **Match frame rate to my display** (DLSS 5 tab, on by default) caps BeamNG's rendered frame rate just under refresh rate ÷ multiplier, so the GPU doesn't make pictures the screen can't show. Your own frame limit comes back when frame generation is off. The overlay shows video memory use, and if it stays near full the LOD menu goes back to the game's own values.
 
+### LOD menu
+
+Ctrl+F3 (or the LOD tab) changes object detail, small-object culling, terrain detail, terrain texture distance, grass density and draw distance, as multiples of BeamNG's own values. Each value is read back from the game after it's set, and the menu shows what the game holds now. A setting that this BeamNG version doesn't have is shown greyed out instead of a slider that does nothing, and a value the game refuses is shown in orange. Grass density changes the map's own grass objects, the way the World Editor does, so the grass is rebuilt when you let go of the slider and the game can pause for a moment.
+
 To remove everything, run the installer again and click Uninstall. Files it replaced are restored from `.framewarp-backup` copies.
 
 Single-player only. Don't use it on BeamMP or any server with anti-cheat.
