@@ -9,7 +9,7 @@
 local M = {}
 
 local TAG = 'FrameWarp'
-local VERSION = '3.0.10'
+local VERSION = '3.0.11'
 local DIR = '/settings/framewarp/'
 local STATUS_FILE = DIR .. 'fw_status.json'
 local REQUEST_FILE = DIR .. 'fw_request.json'
@@ -577,6 +577,7 @@ local function state()
       found = fresh and hub.rt ~= nil and hub.rt.found == true,
       on = fresh and hub.rt ~= nil and hub.rt.on == true,
       note = hub and hub.rt and hub.rt.note or nil,
+      crash = fresh and hub.rt ~= nil and type(hub.rt.crash) == 'string' and hub.rt.crash ~= '' and hub.rt.crash or nil,
       values = {},
     },
     native = native and {
@@ -1212,6 +1213,7 @@ local function rtStatusText(r)
   if not r.installed then return 'Not installed', 'off' end
   if r.on then return 'On', 'on' end
   if r.values.RTEnabled and r.note and r.note ~= 'off' then return r.note, 'warn' end
+  if r.crash then return 'Closed the game last time', 'warn' end
   return 'Off', 'off'
 end
 M._rtStatusText = rtStatusText
@@ -1325,6 +1327,12 @@ local function drawRt(st)
     ui.dimWrapped('To add it, close the game, open the Frame Warp installer and click "Add ray tracing". It downloads '
       .. 'about 4 MB and starts switched off.')
     return
+  end
+  if r.crash and not r.on then
+    ui.colored(ORANGE, 'The game closed last time during ' .. r.crash .. '.')
+    ui.dimWrapped('Quality is back on Low. Turning it on again goes in three steps a few seconds apart. If it closes '
+      .. 'again, send ReShade.log from the Bin64 folder before starting the game, because it says which step it was.')
+    ui.spacing()
   end
   drawGroups(GROUPS_RT, rtByKey, r.values, M.setRt)
   ui.separator()

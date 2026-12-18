@@ -135,6 +135,7 @@ angular.module('beamng.apps')
         if (!r.installed) return {text: 'Not installed', tone: 'off'};
         if (r.on) return {text: 'On', tone: 'on'};
         if (r.values.RTEnabled && r.note && r.note !== 'off') return {text: r.note, tone: 'warn'};
+        if (r.crash) return {text: 'Closed the game last time', tone: 'warn'};
         return {text: 'Off', tone: 'off'};
       };
       scope.setOverlay = function (v) { lua('setOverlay(' + (v ? 'true' : 'false') + ')'); };

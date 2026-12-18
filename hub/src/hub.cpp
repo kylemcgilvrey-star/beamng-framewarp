@@ -16,6 +16,7 @@
 #include <windows.h>
 #include <reshade.hpp>
 #include <dxgi1_4.h>
+#include <d3d12.h>
 
 #include <algorithm>
 #include <atomic>
@@ -34,7 +35,7 @@ extern "C" __declspec(dllexport) const char* DESCRIPTION =
 
 namespace {
 
-constexpr const char* kHubVersion = "3.0.10";
+constexpr const char* kHubVersion = "3.0.11";
 
 // ------------------------------------------------------------------------------------------------
 // Reflex2Warp settings layouts
@@ -432,6 +433,31 @@ RtState g_rt;
 long long g_rt_gen = 1;             // bumped on every change; each runtime remembers the one it applied
 std::atomic<bool> g_rt_installed{false}, g_rt_found{false}, g_rt_on{false};
 std::string g_rt_note = "not installed";  // guarded by g_rt_mutex
+std::string g_rt_crash;                  // what was being turned on when the game last closed mid-way (guarded by g_rt_mutex)
+std::atomic<unsigned long long> g_vram_used_mb{0}, g_vram_budget_mb{0};  // published by the worker thread
+// Turning ray tracing on goes in steps, and a small file records the step in progress. If the game closes during a
+// step, the file is still there on the next start: the panel says so, and the quality goes back to Low.
+std::wstring rt_guard_path() { return g_fwdir + L"\\rt_guard.txt"; }
+void rt_guard_write(const char* step) {
+    HANDLE h = CreateFileW(rt_guard_path().c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return;
+    DWORD n = 0;
+    WriteFile(h, step, DWORD(std::strlen(step)), &n, nullptr);
+    FlushFileBuffers(h);  // it has to be on disk before the step runs
+    CloseHandle(h);
+}
+void rt_guard_clear() { DeleteFileW(rt_guard_path().c_str()); }
+std::string rt_guard_read() {
+    HANDLE h = CreateFileW(rt_guard_path().c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return {};
+    char buf[200] = {};
+    DWORD n = 0;
+    ReadFile(h, buf, sizeof(buf) - 1, &n, nullptr);
+    CloseHandle(h);
+    std::string t(buf, n);
+    for (char& c : t) if (static_cast<unsigned char>(c) < 0x20 || c == '"' || c == '\\') c = ' ';
+    return t.empty() ? std::string("turning ray tracing on") : t;
+}
 
 // In the BeamNG user folder, so a reinstall (which rewrites FrameWarpHub.ini) keeps the choice.
 std::wstring hub_ini() { return g_fwdir + L"\\fw_raytracing.ini"; }
@@ -475,6 +501,13 @@ void rt_load() {
     g_rt.debug = 0;  // the debug view never survives a restart
     g_rt.reversed = int(num(L"DepthReversed", 1)) != 0;
     g_rt.upside = int(num(L"DepthUpsideDown", 0)) != 0;
+    g_rt_crash = rt_guard_read();
+    if (!g_rt_crash.empty()) {
+        // The game closed while a step was running last time: start again from the cheapest setting.
+        g_rt.quality = 0;
+        WritePrivateProfileStringW(L"RayTracing", L"Quality", L"0", ini.c_str());
+        rt_guard_clear();
+    }
     ++g_rt_gen;
 }
 void rt_set(const std::string& key, double v) {
@@ -498,7 +531,11 @@ void rt_set(const std::string& key, double v) {
     }
 }
 
-struct RtApplied { reshade::api::effect_runtime* runtime; long long gen; int reversed, upside; ULONGLONG retry_at; };
+struct RtApplied {
+    reshade::api::effect_runtime* runtime; long long gen; int reversed, upside; ULONGLONG retry_at;
+    int stage;            // 0 not started, 1 motion vectors on, 2 lighting on at Low, 3 your settings, 4 proven this session
+    ULONGLONG stage_seen; // when this stage was first seen running (0: not yet)
+};
 std::vector<RtApplied> g_rt_applied;  // present thread only
 
 void rt_apply(reshade::api::effect_runtime* rt, RtApplied& a, const RtState& want) {
@@ -539,9 +576,9 @@ void rt_apply(reshade::api::effect_runtime* rt, RtApplied& a, const RtState& wan
             return;
         }
     }
-    rt->set_technique_state(mv, want.enabled != 0);
-    rt->set_technique_state(ng, want.enabled != 0);
-    if (want.enabled) {
+    const ULONGLONG now = GetTickCount64();
+    auto set_note = [](const std::string& n) { std::lock_guard<std::mutex> lock(g_rt_mutex); g_rt_note = n; };
+    auto order_motion_first = [&] {
         // Motion vectors have to be worked out before the lighting pass reads them.
         std::vector<effect_technique> order;
         rt->enumerate_techniques(nullptr, [&](effect_runtime*, effect_technique t) { order.push_back(t); });
@@ -555,21 +592,140 @@ void rt_apply(reshade::api::effect_runtime* rt, RtApplied& a, const RtState& wan
             order.insert(order.begin() + std::ptrdiff_t(ing), mv);
             rt->reorder_techniques(order.size(), order.data());
         }
+    };
+    auto uniforms = [&](int quality) {
+        if (const effect_uniform_variable u = rt->find_uniform_variable("NGLighting.fx", "GI"); u.handle) rt->set_uniform_value_int(u, want.mode);
+        if (const effect_uniform_variable u = rt->find_uniform_variable("NGLighting.fx", "UI_QUALITY_PRESET"); u.handle) rt->set_uniform_value_int(u, quality);
+        if (const effect_uniform_variable u = rt->find_uniform_variable("NGLighting.fx", "SatExp"); u.handle)
+            rt->set_uniform_value_float(u, 1.0f, float(want.strength));
+        if (const effect_uniform_variable u = rt->find_uniform_variable("NGLighting.fx", "depthfade"); u.handle) rt->set_uniform_value_float(u, float(want.depthfade));
+        if (const effect_uniform_variable u = rt->find_uniform_variable("NGLighting.fx", "debug"); u.handle) rt->set_uniform_value_uint(u, want.debug ? 1u : 0u);
+    };
+
+    if (!want.enabled) {
+        rt->set_technique_state(ng, false);
+        rt->set_technique_state(mv, false);
+        if (a.stage < 4) {  // switched off part-way: start the steps again next time
+            if (a.stage > 0) log(reshade::log::level::info, "ray tracing: switched off before the last step finished");
+            a.stage = 0;
+            rt_guard_clear();
+        }
+        uniforms(want.quality);
+        g_rt_on = false;
+        a.retry_at = 0;
+        set_note("off");
+        return;
     }
-    if (const effect_uniform_variable u = rt->find_uniform_variable("NGLighting.fx", "GI"); u.handle) rt->set_uniform_value_int(u, want.mode);
-    if (const effect_uniform_variable u = rt->find_uniform_variable("NGLighting.fx", "UI_QUALITY_PRESET"); u.handle) rt->set_uniform_value_int(u, want.quality);
-    if (const effect_uniform_variable u = rt->find_uniform_variable("NGLighting.fx", "SatExp"); u.handle)
-        rt->set_uniform_value_float(u, 1.0f, float(want.strength));
-    if (const effect_uniform_variable u = rt->find_uniform_variable("NGLighting.fx", "depthfade"); u.handle) rt->set_uniform_value_float(u, float(want.depthfade));
-    if (const effect_uniform_variable u = rt->find_uniform_variable("NGLighting.fx", "debug"); u.handle) rt->set_uniform_value_uint(u, want.debug ? 1u : 0u);
+
+    // The first time it's on in a session, turn it on in steps, a few seconds apart: the motion vectors effect, then
+    // the lighting at Low quality, then the chosen settings. Each step goes in ReShade.log and in rt_guard.txt first,
+    // so if the game closes, the next start (and the log) shows which step it was.
+    if (a.stage < 4) {
+        // A step counts as running once ReShade has finished creating it and two seconds of frames have passed.
+        if (a.stage > 0 && a.stage_seen == 0) { a.stage_seen = now; a.retry_at = now + 2000; return; }
+        if (a.stage > 0 && now - a.stage_seen < 2000) { a.retry_at = a.stage_seen + 2000; return; }
+        char msg[200];
+        switch (a.stage) {
+            case 0: {
+                // Both effects together need about 170 bytes a pixel of video memory.
+                uint32_t w = 0, h = 0;
+                rt->get_screenshot_width_and_height(&w, &h);
+                const unsigned long long px = (unsigned long long)std::max<uint32_t>(w, 1920) * std::max<uint32_t>(h, 1080);
+                const unsigned long long need = px * 170ULL / (1024ULL * 1024ULL) + 64ULL;
+                const unsigned long long used = g_vram_used_mb, budget = g_vram_budget_mb;
+                if (budget > 0 && used + need > budget) {
+                    std::snprintf(msg, sizeof(msg), "not enough video memory: %llu MB free and it needs about %llu MB. Lower the texture quality or DLSS 5 resolution, then turn it on again",
+                                  budget > used ? budget - used : 0ULL, need);
+                    if (g_rt_note != msg) log(reshade::log::level::warning, "ray tracing: %s", msg);
+                    rt_guard_clear();  // nothing was turned on
+                    rt->set_technique_state(ng, false);
+                    rt->set_technique_state(mv, false);
+                    g_rt_on = false;
+                    a.retry_at = now + 3000;
+                    set_note(msg);
+                    return;
+                }
+                log(reshade::log::level::info, "ray tracing step 1 of 3: motion vectors (video memory %llu of %llu MB used, about %llu MB needed)", used, budget, need);
+                rt_guard_write("step 1 of 3, the motion vectors effect");
+                rt->set_technique_state(ng, false);
+                rt->set_technique_state(mv, true);
+                order_motion_first();
+                uniforms(0);
+                a.stage = 1;
+                a.stage_seen = 0;
+                a.retry_at = now + 500;
+                g_rt_on = false;
+                set_note("turning on, step 1 of 3");
+                return;
+            }
+            case 1:
+                log(reshade::log::level::info, "ray tracing step 2 of 3: lighting at Low quality");
+                rt_guard_write("step 2 of 3, the lighting effect at Low quality");
+                uniforms(0);
+                rt->set_technique_state(mv, true);
+                rt->set_technique_state(ng, true);
+                order_motion_first();
+                a.stage = 2;
+                a.stage_seen = 0;
+                a.retry_at = now + 500;
+                g_rt_on = false;
+                set_note("turning on, step 2 of 3");
+                return;
+            case 2:
+                log(reshade::log::level::info, "ray tracing step 3 of 3: quality %d, strength %.2f", want.quality, want.strength);
+                rt_guard_write("step 3 of 3, your quality setting");
+                uniforms(want.quality);
+                a.stage = 3;
+                a.stage_seen = 0;
+                a.retry_at = now + 500;
+                g_rt_on = false;
+                set_note("turning on, step 3 of 3");
+                return;
+            default:
+                log(reshade::log::level::info, "ray tracing: running");
+                rt_guard_clear();
+                a.stage = 4;
+                {
+                    std::lock_guard<std::mutex> lock(g_rt_mutex);
+                    g_rt_crash.clear();
+                }
+                break;
+        }
+    }
+    rt->set_technique_state(mv, true);
+    rt->set_technique_state(ng, true);
+    order_motion_first();
+    uniforms(want.quality);
     g_rt_on = rt->get_technique_state(ng);
     a.retry_at = 0;
-    std::lock_guard<std::mutex> lock(g_rt_mutex);
-    g_rt_note = want.enabled ? (g_rt_on ? "on" : "ReShade didn't turn it on") : "off";
+    set_note(g_rt_on ? "on" : "ReShade didn't turn it on");
+}
+
+// If the graphics card stops responding (Windows resets it after about two seconds), D3D12 reports the device as
+// removed. That ends the game, so say so in ReShade.log first, with the reason.
+void rt_check_device(reshade::api::effect_runtime* rt) {
+    static bool reported = false;
+    static unsigned count = 0;
+    if (reported || !g_rt_active || (++count % 30) != 0) return;
+    reshade::api::device* dev = rt->get_device();
+    if (!dev || dev->get_api() != reshade::api::device_api::d3d12) return;
+    auto* d3d = reinterpret_cast<ID3D12Device*>(dev->get_native());
+    if (!d3d) return;
+    const HRESULT hr = d3d->GetDeviceRemovedReason();
+    if (hr == S_OK) return;
+    reported = true;
+    std::string step;
+    {
+        std::lock_guard<std::mutex> lock(g_rt_mutex);
+        step = g_rt_note;
+    }
+    log(reshade::log::level::error, "the graphics card stopped responding (device removed, reason 0x%08lX) while ray tracing was %s",
+        static_cast<unsigned long>(hr), step.c_str());
 }
 
 void on_reshade_present(reshade::api::effect_runtime* rt) {
     if (!rt) return;
+    rt_check_device(rt);
     RtState want;
     long long gen;
     {
@@ -582,7 +738,7 @@ void on_reshade_present(reshade::api::effect_runtime* rt) {
     for (RtApplied& x : g_rt_applied)
         if (x.runtime == rt) a = &x;
     if (!a) {
-        g_rt_applied.push_back({rt, -1, -1, -1, 0});  // -1: check the depth definitions once
+        g_rt_applied.push_back({rt, -1, -1, -1, 0, 0, 0});  // -1: check the depth definitions once
         a = &g_rt_applied.back();
     }
     const ULONGLONG now = GetTickCount64();
@@ -602,6 +758,8 @@ void on_reshade_present(reshade::api::effect_runtime* rt) {
         // First time on in this session: put the effect files back and have ReShade load them.
         g_rt_active = true;
         if (rt_park(false)) {
+            log(reshade::log::level::info, "ray tracing: loading the effects");
+            rt_guard_write("loading the ray tracing effects");
             rt->reload_effect_next_frame(nullptr);
             a->gen = gen;
             a->retry_at = GetTickCount64() + 1000;
@@ -871,7 +1029,7 @@ bool vram(unsigned long long& used_mb, unsigned long long& budget_mb) {
 void write_status(double fps) {
     std::string s;
     s.reserve(4096);
-    char line[256];
+    char line[768];
     FILETIME ft;
     GetSystemTimeAsFileTime(&ft);
     const unsigned long long t = ((unsigned long long)ft.dwHighDateTime << 32 | ft.dwLowDateTime) / 10000000ULL - 11644473600ULL;
@@ -903,6 +1061,8 @@ void write_status(double fps) {
         }
         unsigned long long used = 0, budget = 0;
         if (vram(used, budget)) {
+            g_vram_used_mb = used;
+            g_vram_budget_mb = budget;
             std::snprintf(line, sizeof(line), "\"vramUsedMB\":%llu,\n\"vramBudgetMB\":%llu,\n", used, budget);
             s += line;
         }
@@ -939,9 +1099,9 @@ void write_status(double fps) {
                       g_rt_installed ? "true" : "false", g_rt_found ? "true" : "false", g_rt_on ? "true" : "false",
                       g_rt.enabled ? "true" : "false", g_rt.mode, g_rt.quality, g_rt.strength);
         s += line;
-        std::snprintf(line, sizeof(line), "\"depthFade\":%.3g,\"debug\":%s,\"depthReversed\":%s,\"depthUpsideDown\":%s,\"note\":\"%s\"},\n",
+        std::snprintf(line, sizeof(line), "\"depthFade\":%.3g,\"debug\":%s,\"depthReversed\":%s,\"depthUpsideDown\":%s,\"crash\":\"%s\",\"note\":\"%s\"},\n",
                       g_rt.depthfade, g_rt.debug ? "true" : "false", g_rt.reversed ? "true" : "false", g_rt.upside ? "true" : "false",
-                      json_escape(note).c_str());
+                      json_escape(g_rt_crash).c_str(), json_escape(note).c_str());
         s += line;
     }
 
