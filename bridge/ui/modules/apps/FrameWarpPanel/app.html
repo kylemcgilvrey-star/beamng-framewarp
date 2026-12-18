@@ -86,7 +86,8 @@
     .fwp .pill .sep { width: 1px; height: 12px; background: #33373c; }
     .fwp .pill .on { color: #8fd61a; } .fwp .pill .off { color: #8b9098; }
     .fwp .foot { padding: 7px 14px; border-top: 1px solid #23262a; color: #5f646b; font-size: 10.5px; }
-  </style>
+    .fwp .link { color: #76b900; cursor: pointer; text-decoration: underline; margin-left: 6px; }
+</style>
 
   <!-- Closed: a small pill that opens the panel -->
   <div class="pill" ng-if="!st || !st.open" ng-click="open(true)" title="Open the Frame Warp panel">
@@ -130,6 +131,7 @@
     <div class="body">
       <div class="note" ng-if="problem()">{{problem()}}</div>
       <div class="note ok" ng-if="st.message">{{st.message}}</div>
+      <div class="note" ng-if="lastSessionText()">{{lastSessionText()}} <span class="link" ng-click="dismissLastSession()">Dismiss</span></div>
 
       <div class="presets" ng-if="tab=='dlss' || tab=='warp'">
         <div class="preset" ng-repeat="p in st.options.presets track by p.id" ng-click="preset(p.id)">
@@ -185,6 +187,7 @@
         <div class="note dim" ng-if="!problem() && !st.hub.live">
           Changes are saved and apply when you restart the game ({{st.hub.liveReason}}).
         </div>
+        <div class="note dim" ng-if="st.split && st.split.paused">Paused while split screen runs. It comes back on when split screen ends.</div>
         <div class="label">Frame Warp</div>
         <div class="row" ng-repeat="o in st.options.warp track by o.key" ng-if="visible('warp', o)">
           <div ng-if="o.kind=='bool'" class="line">
@@ -204,6 +207,13 @@
               <input type="range" fwp-range="o" fwp-group="tab">
             </div>
             <div class="help" ng-if="o.help">{{o.help}}</div>
+        </div>
+        <div class="row">
+          <div class="line">
+            <span class="name">Pause Frame Warp in split screen</span>
+            <span class="switch" ng-class="{on: st.prefs.splitPause}" ng-click="setSplitPause(!st.prefs.splitPause)"></span>
+          </div>
+          <div class="help">Frame Warp turns the whole screen with one camera, so in split screen it would turn every player with player 1's view. DLSS 5 and frame generation keep running.</div>
         </div>
         <div class="btn" ng-click="resetWarp()">Reset Frame Warp to defaults</div>
       </div>

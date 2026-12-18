@@ -33,7 +33,7 @@ extern "C" __declspec(dllexport) const char* DESCRIPTION =
 
 namespace {
 
-constexpr const char* kHubVersion = "3.0.4";
+constexpr const char* kHubVersion = "3.0.5";
 
 // ------------------------------------------------------------------------------------------------
 // Reflex2Warp settings layouts
@@ -116,7 +116,7 @@ const Range* range_of(const char* key) {
 const char* const kWritable[] = {
     "Enabled", "PresentMode", "PresentFpsCap", "LatencyReduction", "PresentQueuedFrames",
     "WarpMovementThirdPerson", "ProtectCharacter", "SensitivityAuto", "MaxAngle", "SkipWhenCursorVisible",
-    "HudEnable", "FrameGenerationSupport", "CleanWarp", "EdgeBlur",
+    "HudEnable", "FrameGenerationSupport", "CleanWarp", "EdgeBlur", "FollowGameCamera",
 };
 bool writable(const char* key) {
     for (const char* k : kWritable)

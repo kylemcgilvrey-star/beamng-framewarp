@@ -139,6 +139,22 @@ angular.module('beamng.apps')
         if (!c.on) return 'Off. Suggested limit: ' + line;
         return 'Capped at ' + line + ' Your own limit comes back when frame generation is off.';
       };
+      scope.setSplitPause = function (v) { lua('setSplitPause(' + (v ? 'true' : 'false') + ')'); };
+      scope.dismissLastSession = function () { lua('dismissLastSession()'); };
+      scope.lastSessionText = function () {
+        var l = scope.st && scope.st.lastSession;
+        if (!l) return null;
+        var parts = [];
+        if (l.fg != null) parts.push('frame generation ' + l.fg);
+        if (l.warp != null) parts.push('Frame Warp ' + l.warp);
+        if (l.dlss5 != null) parts.push('DLSS 5 ' + l.dlss5);
+        if (l.baseFps) parts.push(l.baseFps + ' fps rendered');
+        if (l.vramPeakMB && l.vramBudgetMB) parts.push('video memory peak ' + (l.vramPeakMB / 1024).toFixed(1) + ' of ' + (l.vramBudgetMB / 1024).toFixed(1) + ' GB');
+        if (l.cap) parts.push('capped at ' + l.cap + ' fps');
+        if (l.lod) parts.push('LOD menu on');
+        if (l.split) parts.push('split screen');
+        return "BeamNG didn't close normally last time. Running then: " + parts.join(', ') + '.';
+      };
       scope.lodEnable = function (v) { lua('lodEnable(' + (v ? 'true' : 'false') + ')'); };
       scope.lodPreset = function (id) { lua('lodPreset(' + luaString(id) + ')'); };
       scope.lodWindow = function () { lua('setLodOpen(true)'); };
@@ -151,8 +167,7 @@ angular.module('beamng.apps')
       scope.problem = function () {
         var h = scope.st && scope.st.hub;
         if (!h) return 'Starting...';
-        if (!h.running) return 'The Frame Warp add-on is not running. Run the installer again.';
-        return scope.perf().warpHint || null;
+        return scope.perf().warpHint || (h.running ? null : 'The Frame Warp add-on is not running. Run the installer again.');
       };
       scope.warpOn = function () { return scope.perf().warpOn === true; };
     }

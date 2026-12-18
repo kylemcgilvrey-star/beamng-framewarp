@@ -27,7 +27,27 @@ To remove everything, run the installer again and click Uninstall. Files it repl
 
 Single-player only. Don't use it on BeamMP or any server with anti-cheat.
 
-DirectX 12 only: Frame Warp (NVIDIA's Latewarp through Reflex2Warp) and DLSS 5 hook D3D12, so the Vulkan renderer isn't supported. Controllers work, because the warp follows the game's camera rather than the mouse. Split screen isn't supported: the warp uses one camera per frame, and split screen draws two.
+### Vulkan
+
+Frame Warp and DLSS 5 need DirectX 12. Reflex2Warp hooks D3D12 only, and DLSS 5 (ZipNativeDLSS) loads through D3D12 too, so neither runs when BeamNG starts with the Vulkan renderer (`-gfx vk`). Start BeamNG with "Launch (DirectX 12)" for them.
+
+What still works under Vulkan:
+
+- The in-game panel, the stats overlay (with the game's own frame rate) and the LOD menu. The panel says that BeamNG runs with Vulkan.
+- BeamNG's own DLSS Super Resolution, where the game offers it for Vulkan.
+- NVIDIA Smooth Motion, the driver's own frame generation, which the NVIDIA App can turn on for Vulkan games.
+
+The F3, F4 and Ctrl+F3 keys come from the Frame Warp add-on, which doesn't run under Vulkan. Bind "Frame Warp panel", "Frame Warp performance overlay" and "Detail and LOD menu" in Options > Controls (under Menu extra), or add the "Frame Warp" UI app, to open the panel there.
+
+### Controllers and split screen
+
+Controllers and wheels work: the warp follows the game's camera rather than the mouse ("Follow the game camera" in the panel, on by default).
+
+Split screen: DLSS 5 and frame generation keep running. Frame Warp turns the whole screen with one camera per frame, so in split screen it would turn every player with player 1's view. The panel pauses Frame Warp while split screen runs and turns it back on afterwards ("Pause Frame Warp in split screen", on by default). Warping each player's view on its own would need changes deep inside Reflex2Warp and NVIDIA's Latewarp, which this mod doesn't attempt.
+
+### If the game crashes
+
+The panel keeps a short record of what was running (frame generation, Frame Warp, DLSS 5, frame rate, video memory peak). If BeamNG doesn't close normally, the panel shows that record the next time it starts, which helps tell what was on when it crashed.
 
 ### What you need
 

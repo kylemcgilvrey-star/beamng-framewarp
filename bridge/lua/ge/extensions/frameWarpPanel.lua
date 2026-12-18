@@ -9,7 +9,7 @@
 local M = {}
 
 local TAG = 'FrameWarp'
-local VERSION = '3.0.4'
+local VERSION = '3.0.5'
 local DIR = '/settings/framewarp/'
 local STATUS_FILE = DIR .. 'fw_status.json'
 local REQUEST_FILE = DIR .. 'fw_request.json'
@@ -20,6 +20,7 @@ local PREFS_FILE = DIR .. 'panel.json'          -- the panel's own choices: over
 -- LOD and detail values (frameWarpLod.lua next to this file); the panel draws its menu.
 local lod = nil
 local vramGuard   -- defined with the LOD functions
+local lastSessionText   -- defined with the Frame Warp tab
 do
   local ok, m = pcall(require, 'ge/extensions/frameWarpLod')
   if ok and type(m) == 'table' then lod = m else log('W', 'FrameWarp', 'LOD settings unavailable: ' .. tostring(m)) end
@@ -77,6 +78,8 @@ local warp = {
   {key = 'HudEnable', kind = 'bool', label = 'Keep the HUD still', default = true},
   {key = 'FrameGenerationSupport', kind = 'bool', label = 'Warp generated frames', default = true},
   {key = 'SkipWhenCursorVisible', kind = 'bool', label = 'Pause while the mouse cursor shows', default = true},
+  {key = 'FollowGameCamera', kind = 'bool', label = 'Follow the game camera (controller and wheel)', default = true,
+    help = 'Controller and wheel turns are warped by following the camera BeamNG draws. Keep this on.'},
 }
 local warpByKey = {}
 for _, o in ipairs(warp) do warpByKey[o.key] = o end
@@ -114,6 +117,11 @@ local message, messageAt = nil, 0
 
 local clock = 0             -- seconds since load, from onUpdate's real frame time
 local function now() return clock end
+local localFps = nil         -- BeamNG's own frame rate, counted here, for when no hub reports one (Vulkan)
+local fpsFrames, fpsTime = 0, 0
+local renderer = nil         -- 'vulkan' or 'dx12' when the game tells us; nil when it doesn't
+local splitOn = false        -- split screen running (several players)
+local lastSession = nil      -- what was running when BeamNG last stopped without closing normally
 
 local function say(text)
   message, messageAt = text, now()
@@ -182,7 +190,8 @@ M.resolutionName = resolutionName
 -- ---------------------------------------------------------------------------------------------------------------
 -- Panel preferences (kept in /settings/framewarp/panel.json)
 -- ---------------------------------------------------------------------------------------------------------------
-local prefs = {overlay = true, corner = 'topright', pendingFg = nil, matchCap = true, capBase = nil}
+local prefs = {overlay = true, corner = 'topright', pendingFg = nil, matchCap = true, capBase = nil,
+  splitPause = true, splitPaused = false}
 local CORNERS = {{'topleft', 'Top left'}, {'topright', 'Top right'}, {'bottomleft', 'Bottom left'}, {'bottomright', 'Bottom right'}}
 
 local function loadPrefs()
@@ -194,6 +203,8 @@ local function loadPrefs()
   for _, c in ipairs(CORNERS) do if data.corner == c[1] then prefs.corner = c[1] end end
   if tonumber(data.pendingFg) then prefs.pendingFg = math.floor(tonumber(data.pendingFg)) end
   if type(data.matchCap) == 'boolean' then prefs.matchCap = data.matchCap end
+  if type(data.splitPause) == 'boolean' then prefs.splitPause = data.splitPause end
+  prefs.splitPaused = data.splitPaused == true
   if type(data.capBase) == 'table' then
     prefs.capBase = {enabled = data.capBase.enabled == true, value = tonumber(data.capBase.value)}
   end
@@ -201,7 +212,7 @@ end
 
 local function savePrefs()
   pcall(jsonWriteFile, PREFS_FILE, {overlay = prefs.overlay, corner = prefs.corner, pendingFg = prefs.pendingFg,
-    matchCap = prefs.matchCap, capBase = prefs.capBase}, true)
+    matchCap = prefs.matchCap, capBase = prefs.capBase, splitPause = prefs.splitPause, splitPaused = prefs.splitPaused}, true)
 end
 
 -- ---------------------------------------------------------------------------------------------------------------
@@ -362,7 +373,18 @@ local function perf(st)
   local h, n = st.hub, st.native
   local p = {}
   local enabled = st.warp.values.Enabled == true
-  if not h.running then p.warp, p.warpTone = 'Not running', 'warn'
+  if prefs.splitPaused and splitOn then
+    p.warp, p.warpTone = 'Paused (split screen)', 'off'
+  elseif renderer == 'vulkan' then
+    p.warp, p.warpTone = 'Needs DirectX 12', 'warn'
+    p.warpHint = 'BeamNG is running with Vulkan. Frame Warp and DLSS 5 only work with DirectX 12: pick '
+      .. 'Launch (DirectX 12) in the BeamNG launcher. The LOD menu, the frame cap hint and this overlay still work.'
+  elseif not h.running then
+    p.warp, p.warpTone = 'Not running', 'warn'
+    if now() > 20 then
+      p.warpHint = 'The Frame Warp add-on is not running. If you started BeamNG with Vulkan, Frame Warp and DLSS 5 '
+        .. 'need Launch (DirectX 12) instead. Otherwise run the installer again.'
+    end
   elseif not h.reflex2warp then
     p.warp, p.warpTone = 'Not loaded', 'warn'
     p.warpHint = 'The Reflex2Warp add-on is not loaded. Run the Frame Warp installer again.'
@@ -388,7 +410,7 @@ local function perf(st)
   elseif fgSetting and fgSetting > 1 then p.fg = 'Waiting'   -- picked, but not running (e.g. DLSS not selected)
   else p.fg = 'Off' end
 
-  local out = n and tonumber(n.outputFps) or h.presentFps
+  local out = n and tonumber(n.outputFps) or h.presentFps or localFps
   local base = n and tonumber(n.renderFps) or nil
   if not base and out then base = (p.fgOn and mult) and out / mult or out end
   p.baseFps = base and math.floor(base + 0.5) or nil
@@ -442,8 +464,11 @@ local function state()
     } or nil,
     options = {dlss = dlss, warp = warp, presets = presets, corners = CORNERS,
       lod = lod and lod.options() or {}, lodPresets = lod and lod.presets() or {}},
-    prefs = {overlay = prefs.overlay, corner = prefs.corner, matchCap = prefs.matchCap},
+    prefs = {overlay = prefs.overlay, corner = prefs.corner, matchCap = prefs.matchCap, splitPause = prefs.splitPause},
     cap = capInfo,
+    renderer = renderer,
+    split = {on = splitOn, paused = prefs.splitPaused and splitOn, pause = prefs.splitPause},
+    lastSession = lastSession,
     pendingFg = prefs.pendingFg,
     pendingStale = pendingStale,
     lod = lod and lod.state() or {enabled = false, values = {}, available = false},
@@ -583,6 +608,146 @@ vramGuard = function(dt)
     say('Video memory is almost full. Lower DLSS 5 Resolution or the texture quality to avoid stutters and crashes')
   end
   log('W', TAG, string.format('Video memory high: %d of %d MB', used, budget))
+end
+
+-- ---------------------------------------------------------------------------------------------------------------
+-- Renderer. BeamNG doesn't document how a mod can tell Vulkan from DirectX 12, so this asks in a few ways the engine
+-- may answer and stays nil when none does. The hub only runs with DirectX 12, so its absence is the other clue.
+-- ---------------------------------------------------------------------------------------------------------------
+local function detectRenderer()
+  local function classify(v)
+    v = type(v) == 'string' and v:lower() or nil
+    if not v then return nil end
+    if v:find('vulkan', 1, true) or v == 'vk' or v:find('%-gfx%s+vk') then return 'vulkan' end
+    if v:find('d3d12', 1, true) or v:find('dx12', 1, true) or v:find('direct3d 12', 1, true) or v:find('%-gfx%s+d3d12') then return 'dx12' end
+  end
+  local probes = {
+    function() return type(cmdArgs) == 'table' and table.concat(cmdArgs, ' ') or cmdArgs end,
+    function() return Engine and Engine.getCommandLine and Engine.getCommandLine() end,
+    function() return Engine and Engine.Render and Engine.Render.getAdapterType and Engine.Render.getAdapterType() end,
+    function() return Engine and Engine.Render and Engine.Render.getRendererName and Engine.Render.getRendererName() end,
+    function() return settings.getValue('GraphicDisplayDriver') end,
+  }
+  for _, f in ipairs(probes) do
+    local ok, v = pcall(f)
+    local r = ok and classify(v) or nil
+    if r then return r end
+  end
+end
+
+-- ---------------------------------------------------------------------------------------------------------------
+-- Split screen (BeamNG 0.40). Frame Warp turns the whole picture with one camera, and split screen draws one camera
+-- per player, so warping would turn every player's view with player 1's camera. While split screen runs, Frame Warp
+-- pauses by itself; DLSS 5 and frame generation keep running. It comes back when split screen ends.
+-- ---------------------------------------------------------------------------------------------------------------
+local SPLIT_EXTENSIONS = {'core_splitScreen', 'gameplay_splitScreen', 'core_splitscreen', 'gameplay_splitscreen'}
+local function splitActive()
+  local players = 0
+  pcall(function()
+    for i = 0, 7 do if be:getPlayerVehicle(i) then players = players + 1 end end
+  end)
+  if players > 1 then return true end
+  local ok, yes = pcall(function()
+    for _, name in ipairs(SPLIT_EXTENSIONS) do
+      local e = rawget(_G, name) or (extensions and extensions[name])
+      if type(e) == 'table' then
+        for _, fn in ipairs({'isActive', 'isEnabled', 'isRunning', 'getPlayerCount'}) do
+          if type(e[fn]) == 'function' then
+            local v = e[fn]()
+            if v == true or (type(v) == 'number' and v > 1) then return true end
+          end
+        end
+      end
+    end
+    return false
+  end)
+  return ok and yes or false
+end
+
+local splitTimer = 0
+local function updateSplit(dt)
+  splitTimer = splitTimer + (dt or 0)
+  if splitTimer < 1 then return end
+  splitTimer = 0
+  local on = splitActive()
+  if on and not splitOn then
+    splitOn = true
+    log('I', TAG, 'Split screen started')
+    if prefs.splitPause and hubFresh() and warpValue(warpByKey.Enabled) == true then
+      setWarpValue('Enabled', false)
+      prefs.splitPaused = true
+      savePrefs()
+      say('Split screen: Frame Warp paused. DLSS 5 and frame generation keep running.')
+    end
+  elseif not on and splitOn then
+    splitOn = false
+    log('I', TAG, 'Split screen ended')
+  end
+  -- back from split screen (also after a restart in the middle of it): turn Frame Warp on again
+  if not splitOn and prefs.splitPaused and hubFresh() then
+    prefs.splitPaused = false
+    savePrefs()
+    if warpValue(warpByKey.Enabled) ~= true then
+      setWarpValue('Enabled', true)
+      say('Split screen ended: Frame Warp is back on')
+    end
+  end
+end
+
+function M.setSplitPause(v)
+  prefs.splitPause = v and true or false
+  if not prefs.splitPause and prefs.splitPaused then
+    prefs.splitPaused = false
+    if hubFresh() then setWarpValue('Enabled', true) end
+  end
+  savePrefs()
+  splitTimer = 99
+  push()
+end
+
+-- ---------------------------------------------------------------------------------------------------------------
+-- Last session. Every few seconds the panel notes what is running; a clean exit marks it closed. If BeamNG stops
+-- without that (a crash, the GPU being reset), the next start shows what was running, to help find the cause.
+-- ---------------------------------------------------------------------------------------------------------------
+local SESSION_FILE = DIR .. 'session.json'
+local sessionTimer, vramPeak = 0, 0
+local function sessionNow(running)
+  local st = state()
+  local p = st.perf or {}
+  local mult = native and tonumber(native.activeMultiplier)
+  return {
+    running = running, time = os.time(), version = VERSION,
+    fg = p.fg, warp = p.warp, dlss5 = p.dlss5, baseFps = p.baseFps, outFps = p.outFps,
+    vramPeakMB = vramPeak > 0 and vramPeak or nil, vramBudgetMB = hub and tonumber(hub.vramBudgetMB) or nil,
+    multiplier = mult, lod = st.lod and st.lod.enabled or false, cap = capInfo and capInfo.applied and capInfo.target or nil,
+    split = splitOn, renderer = renderer,
+  }
+end
+
+local function updateSession(dt)
+  local used = hub and tonumber(hub.vramUsedMB)
+  if used and used > vramPeak then vramPeak = used end
+  sessionTimer = sessionTimer + (dt or 0)
+  if sessionTimer < 5 then return end
+  sessionTimer = 0
+  pcall(jsonWriteFile, SESSION_FILE, sessionNow(true), true)
+end
+
+local function closeSession()
+  pcall(function() jsonWriteFile(SESSION_FILE, sessionNow(false), true) end)
+end
+
+local function loadLastSession()
+  local s = readJson(SESSION_FILE)
+  if type(s) == 'table' and s.running == true and math.abs(os.time() - (tonumber(s.time) or 0)) < 3 * 86400 then
+    lastSession = s
+    log('W', TAG, 'BeamNG did not close normally last time. It was running: ' .. tostring(jsonEncode and jsonEncode(s) or ''))
+  end
+end
+
+function M.dismissLastSession()
+  lastSession = nil
+  push()
 end
 
 function M.lodEnable(v)
@@ -819,7 +984,7 @@ local GROUPS_DLSS = {
   {title = 'More DLSS 5 options', keys = {'BeamNGNativeNRStyle', 'BeamNGNativeNRModel', 'BeamNGNativeNRLibrary', 'BeamNGNativeFGWheelStability'}},
 }
 local GROUPS_WARP = {
-  {title = 'Essentials', keys = {'Enabled', 'LatencyReduction', 'CleanWarp', 'EdgeBlur'}, open = true},
+  {title = 'Essentials', keys = {'Enabled', 'LatencyReduction', 'CleanWarp', 'EdgeBlur', 'FollowGameCamera'}, open = true},
   {title = 'Chase camera and HUD', keys = {'ProtectCharacter', 'WarpMovementThirdPerson', 'HudEnable', 'SkipWhenCursorVisible'}},
   {title = 'Advanced', keys = {'PresentMode', 'PresentFpsCap', 'PresentQueuedFrames', 'MaxAngle', 'FrameGenerationSupport'}},
 }
@@ -883,8 +1048,34 @@ local function drawDlss(st)
   if ui.button('Reset DLSS 5 to defaults') then M.resetDlss() end
 end
 
+local splitPtr = nil
+lastSessionText = function(ls)
+  local parts = {}
+  if ls.fg then parts[#parts + 1] = 'frame generation ' .. tostring(ls.fg) end
+  if ls.warp then parts[#parts + 1] = 'Frame Warp ' .. tostring(ls.warp) end
+  if ls.dlss5 then parts[#parts + 1] = 'DLSS 5 ' .. tostring(ls.dlss5) end
+  if ls.baseFps then parts[#parts + 1] = tostring(ls.baseFps) .. ' fps rendered' end
+  if ls.vramPeakMB and ls.vramBudgetMB then
+    parts[#parts + 1] = string.format('video memory peak %.1f of %.1f GB', ls.vramPeakMB / 1024, ls.vramBudgetMB / 1024)
+  end
+  if ls.cap then parts[#parts + 1] = 'capped at ' .. tostring(ls.cap) .. ' fps' end
+  if ls.lod then parts[#parts + 1] = 'LOD menu on' end
+  if ls.split then parts[#parts + 1] = 'split screen' end
+  return "BeamNG didn't close normally last time. Running then: " .. table.concat(parts, ', ') .. '.'
+end
 local function drawWarp(st)
+  if st.split and st.split.paused then ui.colored(ORANGE, 'Paused while split screen runs. It comes back on when split screen ends.') end
   drawGroups(GROUPS_WARP, warpByKey, st.warp.values, M.setWarp)
+  ui.separator()
+  if ui.checkbox then
+    splitPtr = splitPtr or im.BoolPtr(prefs.splitPause)
+    splitPtr[0] = prefs.splitPause
+    if im.Checkbox('Pause Frame Warp in split screen##fwsplit', splitPtr) then M.setSplitPause(splitPtr[0] == true) end
+  elseif ui.button((prefs.splitPause and 'ON   ' or 'OFF  ') .. 'Pause Frame Warp in split screen##fwsplit') then
+    M.setSplitPause(not prefs.splitPause)
+  end
+  ui.dimWrapped('Frame Warp turns the whole screen with one camera, so in split screen it would turn every player '
+    .. "with player 1's view. DLSS 5 and frame generation keep running.")
   ui.spacing()
   if ui.button('Reset Frame Warp to defaults') then M.resetWarp() end
 end
@@ -1010,12 +1201,17 @@ local function drawWindow()
   local ok, err = pcall(function()
     if not shown then return end
     drawStatusStrip(st)
-    if not h.running then ui.colored(ORANGE, 'The Frame Warp add-on is not running. Run the installer again.')
-    elseif st.perf.warpHint then
+    if st.perf.warpHint then
       if im.PushTextWrapPos then im.PushTextWrapPos(0) end
       ui.colored(ORANGE, st.perf.warpHint)
       if im.PopTextWrapPos then im.PopTextWrapPos() end
     elseif not h.live then ui.dimWrapped('Frame Warp changes apply after a restart (' .. (h.liveReason or '') .. ').') end
+    if st.lastSession then
+      if im.PushTextWrapPos then im.PushTextWrapPos(0) end
+      ui.colored(ORANGE, lastSessionText(st.lastSession))
+      if im.PopTextWrapPos then im.PopTextWrapPos() end
+      if ui.button('Dismiss##fwlast') then M.dismissLastSession() end
+    end
     if st.message then ui.colored(GREEN, st.message) end
     ui.separator()
     ui.dim('Presets')
@@ -1186,6 +1382,11 @@ end
 function M.onUpdate(dtReal)
   dtReal = dtReal or 0
   clock = clock + dtReal
+  fpsFrames, fpsTime = fpsFrames + 1, fpsTime + dtReal
+  if fpsTime >= 0.5 then
+    localFps = fpsFrames / fpsTime
+    fpsFrames, fpsTime = 0, 0
+  end
   pollTimer = pollTimer + dtReal
   if pollTimer >= 0.15 then
     pollTimer = 0
@@ -1212,6 +1413,10 @@ function M.onUpdate(dtReal)
     if not ok then log('W', TAG, 'frame cap: ' .. tostring(err)) end
     ok, err = pcall(vramGuard, dtReal)
     if not ok then log('W', TAG, 'video memory: ' .. tostring(err)) end
+    ok, err = pcall(updateSplit, dtReal)
+    if not ok then log('W', TAG, 'split screen: ' .. tostring(err)) end
+    ok, err = pcall(updateSession, dtReal)
+    if not ok then log('W', TAG, 'session: ' .. tostring(err)) end
   end
   if lodOpen and not lodFailed then
     local ok, err = pcall(drawLodWindow)
@@ -1234,8 +1439,8 @@ function M.onSettingsChanged()
 end
 
 -- Frame generation on/off picked in the panel is written as the game closes, so it starts with the new value.
-function M.onExit() applyPendingFg('game closing'); restoreCap() end
-function M.onPreExit() applyPendingFg('game closing'); restoreCap() end
+function M.onExit() applyPendingFg('game closing'); restoreCap(); closeSession() end
+function M.onPreExit() applyPendingFg('game closing'); restoreCap(); closeSession() end
 
 function M.onClientPostStartMission()
   if lod then pcall(lod.levelLoaded) end
@@ -1243,6 +1448,10 @@ end
 
 function M.onExtensionLoaded()
   pcall(loadPrefs)
+  pcall(loadLastSession)
+  local okR, r = pcall(detectRenderer)
+  renderer = okR and r or nil
+  if renderer then log('I', TAG, 'Renderer: ' .. renderer) end
   if lod then
     local ok, err = pcall(lod.init)
     if not ok then log('W', TAG, 'LOD: ' .. tostring(err)) end
