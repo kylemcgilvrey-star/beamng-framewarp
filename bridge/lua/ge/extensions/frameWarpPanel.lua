@@ -9,20 +9,24 @@
 local M = {}
 
 local TAG = 'FrameWarp'
-local VERSION = '3.0.0'
+local VERSION = '3.0.2'
 local DIR = '/settings/framewarp/'
 local STATUS_FILE = DIR .. 'fw_status.json'
 local REQUEST_FILE = DIR .. 'fw_request.json'
 local OLD_REQUEST_FILE = DIR .. 'dlss_request.json' -- written by the 2.x hub's ReShade panel
 local NATIVE_STATUS_FILE = '/settings/beamngNative/status.json'
+local PREFS_FILE = DIR .. 'panel.json'          -- the panel's own choices: overlay on/off and corner
 
 -- ---------------------------------------------------------------------------------------------------------------
 -- DLSS 5 options (ZipNativeDLSS). Values and labels match the mod's own graphics options.
 -- ---------------------------------------------------------------------------------------------------------------
 local dlss = {
   {key = 'BeamNGNativeNR', kind = 'bool', label = 'DLSS 5 neural rendering', default = true},
-  {key = 'BeamNGNativeNRStrength', kind = 'float', min = 0, max = 1, step = 0.05, fmt = '%.2f', label = 'Strength', default = 1.0, parent = 'BeamNGNativeNR'},
-  {key = 'BeamNGNativeNRScale', kind = 'float', min = 0.5, max = 1.0, step = 0.05, fmt = '%.2fx', label = 'Processing resolution', default = 0.75, parent = 'BeamNGNativeNR'},
+  {key = 'BeamNGNativeNRStrength', kind = 'float', min = 0, max = 1, step = 0.05, pct = true, label = 'Intensity', default = 1.0,
+    parent = 'BeamNGNativeNR', help = 'How strongly DLSS 5 reworks the picture. Lower it if surfaces look too processed.'},
+  {key = 'BeamNGNativeNRScale', kind = 'float', min = 0.5, max = 1.0, step = 0.05, pct = true, label = 'Resolution', default = 0.75,
+    parent = 'BeamNGNativeNR', applyOnRelease = true, levels = true,
+    help = 'The resolution DLSS 5 works at, as a share of your screen. Higher looks sharper and costs more fps.'},
   {key = 'BeamNGNativeNRStyle', kind = 'choice', label = 'Style', default = 0, parent = 'BeamNGNativeNR',
     choices = {{0, 'A'}, {1, 'B'}, {2, 'C'}}},
   {key = 'BeamNGNativeNRModel', kind = 'choice', label = 'Model', default = 2, parent = 'BeamNGNativeNR',
@@ -154,6 +158,35 @@ local function dlssSelected()
   return aa == nil or tostring(aa):lower():find('dlss') ~= nil
 end
 
+-- Names for the resolution slider, so 0.75 reads as something.
+local function resolutionName(v)
+  v = tonumber(v) or 0
+  if v >= 0.97 then return 'Native' end
+  if v >= 0.74 then return 'Quality' end
+  if v >= 0.6 then return 'Balanced' end
+  return 'Performance'
+end
+M.resolutionName = resolutionName
+
+-- ---------------------------------------------------------------------------------------------------------------
+-- Panel preferences (kept in /settings/framewarp/panel.json)
+-- ---------------------------------------------------------------------------------------------------------------
+local prefs = {overlay = true, corner = 'topright'}
+local CORNERS = {{'topleft', 'Top left'}, {'topright', 'Top right'}, {'bottomleft', 'Bottom left'}, {'bottomright', 'Bottom right'}}
+
+local function loadPrefs()
+  if not FS:fileExists(PREFS_FILE) then return end
+  local text = readFile(PREFS_FILE)
+  local ok, data = pcall(jsonDecode, text or '')
+  if not ok or type(data) ~= 'table' then return end
+  if type(data.overlay) == 'boolean' then prefs.overlay = data.overlay end
+  for _, c in ipairs(CORNERS) do if data.corner == c[1] then prefs.corner = c[1] end end
+end
+
+local function savePrefs()
+  pcall(jsonWriteFile, PREFS_FILE, {overlay = prefs.overlay, corner = prefs.corner}, true)
+end
+
 -- ---------------------------------------------------------------------------------------------------------------
 -- Frame Warp (through the hub)
 -- ---------------------------------------------------------------------------------------------------------------
@@ -232,6 +265,34 @@ local function panelKeyText()
   return text
 end
 
+-- What the performance overlay shows. Frame rates come from ZipNativeDLSS when it reports them (it knows the
+-- rendered and generated frame rates), otherwise from the hub, which counts the frames ReShade presents.
+local function perf(st)
+  local h, n = st.hub, st.native
+  local p = {}
+  local enabled = st.warp.values.Enabled == true
+  if not h.running then p.warp, p.warpTone = 'Not running', 'warn'
+  elseif not h.reflex2warp or not h.runtimeLoaded then p.warp, p.warpTone = 'Not loaded', 'warn'
+  elseif enabled then p.warp, p.warpTone = 'On', 'on'
+  else p.warp, p.warpTone = 'Off', 'off' end
+  p.warpOn = p.warpTone == 'on'
+
+  local mult = n and tonumber(n.multiplier) or nil
+  local fgSetting = st.dlss.installed and tonumber(st.dlss.values.BeamNGNativeFG) or 0
+  p.fgOn = mult ~= nil and mult > 1
+  if p.fgOn then p.fg = string.format('%dx', math.floor(mult + 0.5))
+  elseif fgSetting and fgSetting > 1 then p.fg = 'Waiting'   -- picked, but not running (e.g. DLSS not selected)
+  else p.fg = 'Off' end
+
+  local out = n and tonumber(n.outputFps) or h.presentFps
+  local base = n and tonumber(n.renderFps) or nil
+  if not base and out then base = (p.fgOn and mult) and out / mult or out end
+  p.baseFps = base and math.floor(base + 0.5) or nil
+  p.outFps = out and math.floor(out + 0.5) or nil
+  p.dlss5 = st.dlss.installed and (n and n.nrActive and 'On' or (st.dlss.values.BeamNGNativeNR and 'Waiting' or 'Off')) or nil
+  return p
+end
+
 local function state()
   local fresh = hubFresh()
   local s = hub and hub.settings or {}
@@ -261,10 +322,12 @@ local function state()
       renderFps = tonumber(native.renderFps), outputFps = tonumber(native.outputFps),
       multiplier = tonumber(native.activeMultiplier), nrActive = native.nrActive == true,
     } or nil,
-    options = {dlss = dlss, warp = warp, presets = presets},
+    options = {dlss = dlss, warp = warp, presets = presets, corners = CORNERS},
+    prefs = {overlay = prefs.overlay, corner = prefs.corner},
   }
   for _, o in ipairs(dlss) do st.dlss.values[o.key] = dlssValue(o) end
   for _, o in ipairs(warp) do st.warp.values[o.key] = warpValue(o) end
+  st.perf = perf(st)
   return st
 end
 
@@ -320,6 +383,20 @@ function M.resetDlss()
   push()
 end
 
+function M.setOverlay(v)
+  prefs.overlay = v and true or false
+  savePrefs()
+  push()
+end
+
+function M.toggleOverlay() M.setOverlay(not prefs.overlay) end
+
+function M.setOverlayCorner(c)
+  for _, x in ipairs(CORNERS) do if x[1] == c then prefs.corner = c end end
+  savePrefs()
+  push()
+end
+
 function M.setOpen(v)
   open = v and true or false
   push()
@@ -342,64 +419,162 @@ local function htmlAlive() return now() - htmlAliveAt < 2.5 end
 local im = nil
 local openPtr = nil
 local GREEN = {0.463, 0.725, 0.0, 1}
+local GREEN_HI = {0.62, 0.86, 0.18, 1}
+local GREEN_DIM = {0.30, 0.47, 0.0, 1}
 local ORANGE = {1.0, 0.62, 0.2, 1}
-local pushedColors = 0
+local GREY = {0.55, 0.57, 0.6, 1}
+local WHITE = {0.95, 0.95, 0.96, 1}
+local pushedColors, pushedVars = 0, 0
 local ui = nil   -- the ImGui calls used here, with plain fallbacks for any this BeamNG version lacks
+local ptrs = {}  -- ImGui value boxes, one per option
+local drag = {}  -- slider values being dragged: key -> {value, sentAt}
 
 local function makeUi()
   local u = {}
   local function v4(c) return im.ImVec4(c[1], c[2], c[3], c[4]) end
+  u.v4 = v4
   u.text = function(t) im.Text(t) end
   u.wrapped = im.TextWrapped and function(t) im.TextWrapped(t) end or u.text
   u.dim = im.TextDisabled and function(t) im.TextDisabled(t) end or u.text
   u.colored = im.TextColored and function(c, t) im.TextColored(v4(c), t) end or function(_, t) im.Text(t) end
-  u.sameLine = function() im.SameLine() end
+  u.dimWrapped = function(t)
+    if im.PushTextWrapPos and im.PopTextWrapPos and im.TextDisabled then
+      im.PushTextWrapPos(0); im.TextDisabled(t); im.PopTextWrapPos()
+    else u.wrapped(t) end
+  end
+  u.sameLine = function(x) if x then im.SameLine(x) else im.SameLine() end end
   u.separator = im.Separator and function() im.Separator() end or function() end
-  u.button = function(t) return im.Button(t) end
+  u.spacing = im.Spacing and function() im.Spacing() end or function() end
+  u.button = function(t, w)
+    if w and im.ImVec2 then return im.Button(t, im.ImVec2(w, 0)) end
+    return im.Button(t)
+  end
   if im.PushStyleColor2 and im.PopStyleColor then
     u.push = function(col, c) if im[col] then im.PushStyleColor2(im[col], v4(c)); pushedColors = pushedColors + 1 end end
     u.pop = function(n) if pushedColors > 0 then n = math.min(n, pushedColors); im.PopStyleColor(n); pushedColors = pushedColors - n end end
   else
     u.push, u.pop = function() end, function() end
   end
+  -- Style values (rounding, padding). Every one is optional.
+  u.var1 = function(name, v)
+    if im.PushStyleVar1 and im[name] then im.PushStyleVar1(im[name], v); pushedVars = pushedVars + 1 end
+  end
+  u.var2 = function(name, x, y)
+    if im.PushStyleVar2 and im[name] and im.ImVec2 then im.PushStyleVar2(im[name], im.ImVec2(x, y)); pushedVars = pushedVars + 1 end
+  end
+  u.popVars = function(n)
+    if im.PopStyleVar and pushedVars > 0 then n = math.min(n, pushedVars); im.PopStyleVar(n); pushedVars = pushedVars - n end
+  end
   u.tabs = im.BeginTabBar and im.EndTabBar and im.BeginTabItem and im.EndTabItem
+  u.sliders = im.SliderFloat and im.FloatPtr and true or false
+  u.checkbox = im.Checkbox and im.BoolPtr and true or false
+  u.released = im.IsItemDeactivatedAfterEdit and function() return im.IsItemDeactivatedAfterEdit() end or nil
+  u.header = im.CollapsingHeader1 and function(t, openByDefault)
+    local flags = (openByDefault and im.TreeNodeFlags_DefaultOpen) or 0
+    return im.CollapsingHeader1(t, flags)
+  end or function(t) u.colored(GREEN, t); return true end
+  u.tooltip = (im.IsItemHovered and im.SetTooltip) and function(t) if im.IsItemHovered() then im.SetTooltip(t) end end or function() end
+  u.flags = function(...)
+    local f = 0
+    for _, name in ipairs({...}) do if im[name] then f = bit.bor(f, im[name]) end end
+    return f
+  end
   return u
 end
 
-local function choiceRow(o, current, onPick)
+local function boxFor(o, current, kind)
+  local p = ptrs[o.key]
+  if not p then
+    if kind == 'bool' then p = im.BoolPtr(current) else p = im.FloatPtr(current) end
+    ptrs[o.key] = p
+  end
+  return p
+end
+
+local function choiceRow(o, current, onPick, allowed)
   ui.text(o.label)
   for i, c in ipairs(o.choices) do
     if i > 1 then ui.sameLine() end
     local selected = c[1] == current
+    local ok = not allowed or allowed(c)
     local before = pushedColors
-    if selected then ui.push('Col_Button', GREEN); ui.push('Col_Text', {0, 0, 0, 1}) end
-    if ui.button(c[2] .. '##' .. o.key) and not selected then onPick(c[1]) end
+    if selected then
+      ui.push('Col_Button', GREEN); ui.push('Col_ButtonHovered', GREEN_HI); ui.push('Col_Text', {0.04, 0.05, 0.03, 1})
+    elseif not ok then
+      ui.push('Col_Text', {0.4, 0.42, 0.45, 1})
+    end
+    if ui.button(c[2] .. '##' .. o.key) and not selected and ok then onPick(c[1]) end
     ui.pop(pushedColors - before)
+    if not ok then ui.tooltip('Needs an RTX 50 card') end
   end
 end
 
+local function valueText(o, v)
+  if o.zeroText and v == 0 then return o.zeroText end
+  if o.pct then
+    local t = string.format('%d%%', math.floor(v * 100 + 0.5))
+    if o.levels then t = t .. '  ' .. resolutionName(v) end
+    return t
+  end
+  return string.format(o.fmt or '%.2f', v)
+end
+
+-- A slider where ImGui has one, otherwise - and + buttons.
 local function numberRow(o, current, onSet)
-  local text
-  if o.zeroText and current == 0 then text = o.zeroText else text = string.format(o.fmt or '%.2f', current) end
-  ui.text(o.label .. ': ' .. text)
-  ui.sameLine()
-  if ui.button(' - ##' .. o.key) then onSet(math.max(o.min, current - o.step)) end
-  ui.sameLine()
-  if ui.button(' + ##' .. o.key) then onSet(math.min(o.max, current + o.step)) end
+  if not ui.sliders then
+    ui.text(o.label .. ': ' .. valueText(o, current))
+    ui.sameLine()
+    if ui.button(' - ##' .. o.key) then onSet(math.max(o.min, current - o.step)) end
+    ui.sameLine()
+    if ui.button(' + ##' .. o.key) then onSet(math.min(o.max, current + o.step)) end
+    return
+  end
+  local d = drag[o.key]
+  local shown = d and d.value or current
+  local box = boxFor(o, shown, 'float')
+  if not d then box[0] = current end
+  ui.text(o.label)
+  ui.sameLine(170)
+  ui.colored(GREEN, valueText(o, d and d.value or current))
+  if im.PushItemWidth then im.PushItemWidth(-1) end
+  local changed = im.SliderFloat('##' .. o.key, box, o.min, o.max, '')
+  if im.PopItemWidth then im.PopItemWidth() end
+  local v = tonumber(box[0]) or current
+  v = math.floor(v / o.step + 0.5) * o.step
+  v = math.max(o.min, math.min(o.max, v))
+  if changed then
+    d = d or {sentAt = -1}
+    d.value = v
+    drag[o.key] = d
+    -- Light settings follow the slider while it moves; heavy ones (resolution) wait for the release.
+    if not o.applyOnRelease and now() - d.sentAt > 0.12 then onSet(v); d.sentAt = now() end
+  end
+  local active = im.IsItemActive and im.IsItemActive()
+  if d and not active then
+    if d.value ~= current then onSet(d.value) end
+    drag[o.key] = nil
+  end
 end
 
 local function boolRow(o, current, onSet)
+  if ui.checkbox then
+    local box = boxFor(o, current, 'bool')
+    box[0] = current
+    if im.Checkbox(o.label .. '##' .. o.key, box) then onSet(box[0] == true) end
+    return
+  end
   local before = pushedColors
   if current then ui.push('Col_Text', GREEN) end
   if ui.button((current and 'ON   ' or 'OFF  ') .. o.label .. '##' .. o.key) then onSet(not current) end
   ui.pop(pushedColors - before)
 end
 
-local function row(o, current, onSet)
+local function row(o, current, onSet, allowed)
   if o.kind == 'bool' then boolRow(o, current, onSet)
-  elseif o.kind == 'choice' then choiceRow(o, current, onSet)
+  elseif o.kind == 'choice' then choiceRow(o, current, onSet, allowed)
   else numberRow(o, current, onSet) end
-  if o.help then ui.dim('    ' .. o.help) end
+  if o.help then ui.dimWrapped(o.help) end
+  ui.spacing()
 end
 
 local function visible(o, values)
@@ -411,6 +586,45 @@ local function visible(o, values)
   return true
 end
 
+-- One line of status: label, then the value in its colour.
+local function statusPair(label, value, tone, x)
+  ui.dim(label)
+  ui.sameLine(x)
+  local c = tone == 'on' and GREEN or tone == 'warn' and ORANGE or tone == 'off' and GREY or WHITE
+  ui.colored(c, value or '-')
+end
+
+local function drawStatusStrip(st)
+  local p = st.perf
+  statusPair('Frame Warp', p.warp, p.warpTone, 90); ui.sameLine(200)
+  statusPair('Frame gen', p.fg, p.fgOn and 'on' or 'off', 280)
+  statusPair('Base fps', p.baseFps and tostring(p.baseFps) or '-', nil, 90); ui.sameLine(200)
+  statusPair('Output fps', p.outFps and tostring(p.outFps) or '-', p.fgOn and 'on' or nil, 280)
+end
+
+local GROUPS_DLSS = {
+  {title = 'Neural rendering', keys = {'BeamNGNativeNR', 'BeamNGNativeNRStrength', 'BeamNGNativeNRScale'}, open = true},
+  {title = 'Frame generation', keys = {'BeamNGNativeFG', 'BeamNGNativeFGMode', 'BeamNGNativeFGTarget', 'BeamNGNativeFGReflex'}, open = true},
+  {title = 'More DLSS 5 options', keys = {'BeamNGNativeNRStyle', 'BeamNGNativeNRModel', 'BeamNGNativeNRLibrary', 'BeamNGNativeFGWheelStability'}},
+}
+local GROUPS_WARP = {
+  {title = 'Essentials', keys = {'Enabled', 'LatencyReduction', 'CleanWarp', 'EdgeBlur'}, open = true},
+  {title = 'Chase camera and HUD', keys = {'ProtectCharacter', 'WarpMovementThirdPerson', 'HudEnable', 'SkipWhenCursorVisible'}},
+  {title = 'Advanced', keys = {'PresentMode', 'PresentFpsCap', 'PresentQueuedFrames', 'MaxAngle', 'FrameGenerationSupport'}},
+}
+
+local function drawGroups(groups, byKey, values, set, allowedFor)
+  for _, g in ipairs(groups) do
+    if ui.header(g.title .. '##' .. g.title, g.open) then
+      ui.spacing()
+      for _, k in ipairs(g.keys) do
+        local o = byKey[k]
+        if o and visible(o, values) then row(o, values[k], function(v) set(k, v) end, allowedFor and allowedFor(o)) end
+      end
+    end
+  end
+end
+
 local function drawDlss(st)
   local h = st.hub
   if not st.dlss.installed then
@@ -418,41 +632,80 @@ local function drawDlss(st)
     return
   end
   if not st.dlss.selected then ui.colored(ORANGE, 'Pick DLSS as anti-aliasing in Options > Graphics.') end
-  if st.native then
-    local n = st.native
-    ui.dim(string.format('Rendered %s fps, shown %s fps%s', n.renderFps and string.format('%.0f', n.renderFps) or '-',
-      n.outputFps and string.format('%.0f', n.outputFps) or '-', n.nrActive and ', neural rendering on' or ''))
-  end
-  for _, o in ipairs(dlss) do
-    if visible(o, st.dlss.values) then
-      local shown = o
-      if o.key == 'BeamNGNativeFG' and not h.rtx50 then
-        shown = {key = o.key, kind = 'choice', label = o.label, choices = {{0, 'Off'}, {2, '2x'}}, help = '3x to 6x need an RTX 50 card'}
-      end
-      row(shown, st.dlss.values[o.key], function(v) M.setDlss(o.key, v) end)
-    end
-  end
+  drawGroups(GROUPS_DLSS, dlssByKey, st.dlss.values, M.setDlss, function(o)
+    if o.key == 'BeamNGNativeFG' and not h.rtx50 then return function(c) return c[1] <= 2 end end
+  end)
+  ui.spacing()
   if ui.button('Reset DLSS 5 to defaults') then M.resetDlss() end
 end
 
 local function drawWarp(st)
-  for _, o in ipairs(warp) do
-    if visible(o, st.warp.values) then row(o, st.warp.values[o.key], function(v) M.setWarp(o.key, v) end) end
-  end
+  drawGroups(GROUPS_WARP, warpByKey, st.warp.values, M.setWarp)
+  ui.spacing()
   if ui.button('Reset Frame Warp to defaults') then M.resetWarp() end
+end
+
+local overlayPtr = nil
+local function drawDisplay(st)
+  ui.text('Performance overlay')
+  if ui.checkbox then
+    overlayPtr = overlayPtr or im.BoolPtr(prefs.overlay)
+    overlayPtr[0] = prefs.overlay
+    if im.Checkbox('Show it while driving##fwoverlay', overlayPtr) then M.setOverlay(overlayPtr[0] == true) end
+  elseif ui.button((prefs.overlay and 'ON   ' or 'OFF  ') .. 'Show it while driving##fwoverlay') then
+    M.toggleOverlay()
+  end
+  ui.dimWrapped('Shows whether Frame Warp and frame generation are on, the base frame rate and the frame rate you see.')
+  choiceRow({key = 'fwcorner', label = 'Position', choices = CORNERS}, prefs.corner, M.setOverlayCorner)
 end
 
 local function drawSetup(st)
   local h = st.hub
-  ui.wrapped('Keys: ' .. h.panelKey .. ' this panel, ' .. h.toggleKey .. ' Frame Warp on/off, ' .. h.calibrateKey ..
-    ' calibrate, Shift+F3 ReShade menu.')
+  drawDisplay(st)
   ui.separator()
-  ui.wrapped('Calibrate once (and again if you change mouse sensitivity):')
+  ui.text('Keys')
+  statusPair(h.panelKey, 'this panel', nil, 90)
+  statusPair(h.toggleKey, 'Frame Warp on/off', nil, 90)
+  statusPair(h.calibrateKey, 'calibrate the mouse', nil, 90)
+  statusPair('Shift+F3', 'ReShade menu', nil, 90)
+  ui.separator()
+  ui.text('Calibrate once (and again if you change mouse sensitivity)')
   ui.wrapped('1. Switch to the driver or orbit camera you turn with the mouse.')
   ui.wrapped('2. Press ' .. h.calibrateKey .. ', turn the camera exactly one full circle, then press ' .. h.calibrateKey .. ' again.')
   ui.wrapped('3. Flick the mouse left and right: the picture should stay glued to it.')
   ui.separator()
-  ui.wrapped('Edges smear when you turn fast: raise Edge fill. Still feels laggy: raise Latency reduction. Car wobbles in chase view: keep "Keep the car steady" on.')
+  ui.dimWrapped('Edges smear when you turn fast: raise Edge fill. Still feels laggy: raise Latency reduction. Car wobbles in chase view: keep "Keep the car steady" on.')
+end
+
+local function pushTheme()
+  ui.push('Col_WindowBg', {0.055, 0.059, 0.066, 0.97})
+  ui.push('Col_TitleBg', {0.07, 0.08, 0.06, 1})
+  ui.push('Col_TitleBgActive', {0.10, 0.14, 0.05, 1})
+  ui.push('Col_Border', {0.17, 0.18, 0.2, 1})
+  ui.push('Col_FrameBg', {0.12, 0.13, 0.14, 1})
+  ui.push('Col_FrameBgHovered', {0.16, 0.18, 0.15, 1})
+  ui.push('Col_FrameBgActive', {0.18, 0.22, 0.12, 1})
+  ui.push('Col_SliderGrab', GREEN)
+  ui.push('Col_SliderGrabActive', GREEN_HI)
+  ui.push('Col_CheckMark', GREEN)
+  ui.push('Col_Button', {0.12, 0.13, 0.14, 1})
+  ui.push('Col_ButtonHovered', GREEN_DIM)
+  ui.push('Col_ButtonActive', GREEN)
+  ui.push('Col_Header', {0.13, 0.15, 0.11, 1})
+  ui.push('Col_HeaderHovered', {0.20, 0.28, 0.08, 1})
+  ui.push('Col_HeaderActive', GREEN_DIM)
+  ui.push('Col_Separator', {0.17, 0.18, 0.2, 1})
+  ui.push('Col_Tab', {0.10, 0.11, 0.12, 1})
+  ui.push('Col_TabHovered', {0.38, 0.60, 0.0, 1})
+  ui.push('Col_TabActive', GREEN_DIM)
+  ui.var1('StyleVar_WindowRounding', 8)
+  ui.var1('StyleVar_FrameRounding', 4)
+  ui.var1('StyleVar_GrabRounding', 4)
+  ui.var1('StyleVar_TabRounding', 4)
+  ui.var1('StyleVar_GrabMinSize', 14)
+  ui.var2('StyleVar_WindowPadding', 14, 12)
+  ui.var2('StyleVar_FramePadding', 8, 5)
+  ui.var2('StyleVar_ItemSpacing', 8, 6)
 end
 
 local function drawWindow()
@@ -463,48 +716,100 @@ local function drawWindow()
   openPtr[0] = true
   local st = state()
   local h = st.hub
-  pushedColors = 0
-  if im.SetNextWindowSize and im.ImVec2 then im.SetNextWindowSize(im.ImVec2(460, 640), im.Cond_FirstUseEver) end
-  ui.push('Col_TitleBgActive', {0.10, 0.13, 0.06, 1})
-  ui.push('Col_TabActive', {0.30, 0.47, 0.0, 1})
-  ui.push('Col_TabHovered', {0.38, 0.60, 0.0, 1})
-  local windowColors = pushedColors
+  pushedColors, pushedVars = 0, 0
+  if im.SetNextWindowSize and im.ImVec2 then im.SetNextWindowSize(im.ImVec2(470, 660), im.Cond_FirstUseEver) end
+  pushTheme()
   local shown = im.Begin('Frame Warp for BeamNG##fwpanel', openPtr)
   local ok, err = pcall(function()
     if not shown then return end
-    local fps = st.native and st.native.outputFps or h.presentFps
-    ui.colored(GREEN, 'FRAME WARP') ui.sameLine()
-    ui.text(fps and string.format('   %.0f fps', fps) or '')
+    drawStatusStrip(st)
     if not h.running then ui.colored(ORANGE, 'The Frame Warp add-on is not running. Run the installer again.')
     elseif not h.reflex2warp then ui.colored(ORANGE, 'Reflex2Warp is not loaded. Run the installer again.')
     elseif not h.runtime then ui.colored(ORANGE, "NVIDIA's Frame Warp file is missing. Run the installer again.")
-    elseif not h.live then ui.dim('Frame Warp changes apply after a restart (' .. (h.liveReason or '') .. ').') end
+    elseif not h.live then ui.dimWrapped('Frame Warp changes apply after a restart (' .. (h.liveReason or '') .. ').') end
     if st.message then ui.colored(GREEN, st.message) end
     ui.separator()
-    ui.text('Presets')
+    ui.dim('Presets')
+    local w = 140
     for i, p in ipairs(presets) do
       if i > 1 then ui.sameLine() end
-      if ui.button(p.name .. '##preset') then M.applyPreset(p.id) end
+      if ui.button(p.name .. '##preset', w) then M.applyPreset(p.id) end
+      ui.tooltip(p.desc)
     end
-    ui.separator()
+    ui.spacing()
     if ui.tabs then
       if im.BeginTabBar('fwtabs') then
         if im.BeginTabItem('DLSS 5') then drawDlss(st); im.EndTabItem() end
         if im.BeginTabItem('Frame Warp') then drawWarp(st); im.EndTabItem() end
-        if im.BeginTabItem('Setup guide') then drawSetup(st); im.EndTabItem() end
+        if im.BeginTabItem('Overlay and keys') then drawSetup(st); im.EndTabItem() end
         im.EndTabBar()
       end
     else
       ui.colored(GREEN, 'DLSS 5'); drawDlss(st); ui.separator()
       ui.colored(GREEN, 'Frame Warp'); drawWarp(st); ui.separator()
-      ui.colored(GREEN, 'Setup guide'); drawSetup(st)
+      ui.colored(GREEN, 'Overlay and keys'); drawSetup(st)
     end
   end)
-  ui.pop(pushedColors - windowColors)
   im.End()
+  ui.popVars(pushedVars)
   ui.pop(pushedColors)
   if not ok then error(err) end
   if not openPtr[0] then M.setOpen(false) end
+end
+
+-- ---------------------------------------------------------------------------------------------------------------
+-- Performance overlay: a small box in a corner of the screen that ignores the mouse
+-- ---------------------------------------------------------------------------------------------------------------
+local overlayFailed = false
+local overlayState, overlayStateAt = nil, 0
+
+local function displaySize()
+  local ok, w, hgt = pcall(function()
+    local io = im.GetIO()
+    return io.DisplaySize.x, io.DisplaySize.y
+  end)
+  if ok and tonumber(w) and tonumber(w) > 0 then return w, hgt end
+  return nil
+end
+
+local function drawOverlay()
+  im = im or ui_imgui
+  if not im then error('ImGui is not available') end
+  ui = ui or makeUi()
+  if not overlayState or now() - overlayStateAt > 0.2 then overlayState, overlayStateAt = state(), now() end
+  local p = overlayState.perf
+  pushedColors, pushedVars = 0, 0
+  local w, hgt = displaySize()
+  if w and im.SetNextWindowPos and im.ImVec2 then
+    local right = prefs.corner == 'topright' or prefs.corner == 'bottomright'
+    local bottom = prefs.corner == 'bottomleft' or prefs.corner == 'bottomright'
+    local pad = 14
+    im.SetNextWindowPos(im.ImVec2(right and (w - pad) or pad, bottom and (hgt - pad) or (pad + 40)), im.Cond_Always,
+      im.ImVec2(right and 1 or 0, bottom and 1 or 0))
+  end
+  if im.SetNextWindowBgAlpha then im.SetNextWindowBgAlpha(0.8) end
+  ui.push('Col_WindowBg', {0.04, 0.045, 0.05, 0.8})
+  ui.push('Col_Border', {0.463, 0.725, 0.0, 0.55})
+  ui.var1('StyleVar_WindowRounding', 6)
+  ui.var1('StyleVar_WindowBorderSize', 1)
+  ui.var2('StyleVar_WindowPadding', 10, 8)
+  ui.var2('StyleVar_ItemSpacing', 6, 3)
+  local flags = ui.flags('WindowFlags_NoTitleBar', 'WindowFlags_NoResize', 'WindowFlags_NoMove', 'WindowFlags_NoScrollbar',
+    'WindowFlags_AlwaysAutoResize', 'WindowFlags_NoSavedSettings', 'WindowFlags_NoFocusOnAppearing', 'WindowFlags_NoNav',
+    'WindowFlags_NoInputs', 'WindowFlags_NoMouseInputs', 'WindowFlags_NoBringToFrontOnFocus', 'WindowFlags_NoCollapse')
+  local shown = im.Begin('##fwoverlay', nil, flags)
+  local ok, err = pcall(function()
+    if not shown then return end
+    statusPair('FRAME WARP', p.warp, p.warpTone, 96)
+    statusPair('FRAME GEN', p.fg, p.fgOn and 'on' or 'off', 96)
+    ui.dim('BASE'); ui.sameLine(96); ui.colored(WHITE, p.baseFps and (p.baseFps .. ' fps') or '-')
+    ui.dim('OUTPUT'); ui.sameLine(96); ui.colored(p.fgOn and GREEN or WHITE, p.outFps and (p.outFps .. ' fps') or '-')
+    if p.dlss5 then ui.dim('DLSS 5'); ui.sameLine(96); ui.colored(p.dlss5 == 'On' and GREEN or GREY, p.dlss5) end
+  end)
+  im.End()
+  ui.popVars(pushedVars)
+  ui.pop(pushedColors)
+  if not ok then error(err) end
 end
 
 -- ---------------------------------------------------------------------------------------------------------------
@@ -546,6 +851,13 @@ function M.onUpdate(dtReal)
     pushTimer = pushTimer + dtReal
     if pushTimer >= 0.25 then pushTimer = 0; push() end
   end
+  if prefs.overlay and not overlayFailed then
+    local ok, err = pcall(drawOverlay)
+    if not ok then
+      overlayFailed = true
+      log('E', TAG, 'The performance overlay failed (' .. tostring(err) .. ')')
+    end
+  end
   if open and not htmlAlive() and not imguiFailed then
     local ok, err = pcall(drawWindow)
     if not ok then
@@ -560,6 +872,7 @@ function M.onSettingsChanged()
 end
 
 function M.onExtensionLoaded()
+  pcall(loadPrefs)
   local ok = pcall(poll)
   if not ok then hub = nil end
   local old = readJson(OLD_REQUEST_FILE)

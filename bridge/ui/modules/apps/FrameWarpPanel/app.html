@@ -69,14 +69,28 @@
     .fwp .stat { background: #17191c; border: 1px solid #23262a; border-radius: 4px; padding: 7px 8px; }
     .fwp .stat .k { font-size: 10px; color: #7f858d; letter-spacing: .1em; text-transform: uppercase; }
     .fwp .stat .v { font-size: 15px; font-weight: 600; margin-top: 2px; font-variant-numeric: tabular-nums; }
+    .fwp .perf { display: grid; grid-template-columns: repeat(4, 1fr); border-bottom: 1px solid #23262a; background: #111214; }
+    .fwp .perf > div { padding: 8px 10px 9px; border-right: 1px solid #1e2124; }
+    .fwp .perf > div:last-child { border-right: 0; }
+    .fwp .perf .k { font-size: 9.5px; color: #7f858d; letter-spacing: .12em; text-transform: uppercase; }
+    .fwp .perf .v { font-size: 15px; font-weight: 600; margin-top: 3px; font-variant-numeric: tabular-nums; color: #fff; }
+    .fwp .perf .v small { font-size: 10.5px; color: #8b9098; font-weight: 500; margin-left: 2px; }
+    .fwp .perf .v.on { color: #8fd61a; }
+    .fwp .perf .v.warn { color: #ffb347; }
+    .fwp .perf .v.off { color: #8b9098; }
+    .fwp .pill .sep { width: 1px; height: 12px; background: #33373c; }
+    .fwp .pill .on { color: #8fd61a; } .fwp .pill .off { color: #8b9098; }
     .fwp .foot { padding: 7px 14px; border-top: 1px solid #23262a; color: #5f646b; font-size: 10.5px; }
   </style>
 
   <!-- Closed: a small pill that opens the panel -->
   <div class="pill" ng-if="!st || !st.open" ng-click="open(true)" title="Open the Frame Warp panel">
     <span class="dot" ng-class="{on: warpOn()}"></span>
-    <span>FRAME WARP</span>
-    <span ng-if="fps()" style="color:#b9bdc4">{{fps()}} fps</span>
+    <span>FRAME WARP <span ng-class="perf().warpOn ? 'on' : 'off'">{{perf().warp || '...'}}</span></span>
+    <span class="sep"></span>
+    <span>FG <span ng-class="perf().fgOn ? 'on' : 'off'">{{perf().fg || 'Off'}}</span></span>
+    <span class="sep" ng-if="perf().outFps"></span>
+    <span ng-if="perf().outFps" style="color:#b9bdc4"><span ng-if="perf().fgOn">{{perf().baseFps}} &rarr; </span>{{perf().outFps}} fps</span>
     <span ng-if="st" style="color:#6b7078">{{st.hub.panelKey}}</span>
   </div>
 
@@ -88,10 +102,16 @@
       <span class="fps" ng-if="fps()"><strong>{{fps()}}</strong>fps</span>
       <span class="x" ng-click="open(false)" title="Close ({{st.hub.panelKey}})">&times;</span>
     </div>
+    <div class="perf">
+      <div><div class="k">Frame Warp</div><div class="v" ng-class="perf().warpTone">{{perf().warp || '-'}}</div></div>
+      <div><div class="k">Frame gen</div><div class="v" ng-class="perf().fgOn ? 'on' : (perf().fg == 'Waiting' ? 'warn' : 'off')">{{perf().fg || 'Off'}}</div></div>
+      <div><div class="k">Base</div><div class="v">{{perf().baseFps || '-'}}<small ng-if="perf().baseFps">fps</small></div></div>
+      <div><div class="k">Output</div><div class="v">{{perf().outFps || '-'}}<small ng-if="perf().outFps">fps</small></div></div>
+    </div>
     <div class="tabs">
       <div class="tab" ng-class="{sel: tab=='dlss'}" ng-click="tab='dlss'">DLSS 5</div>
       <div class="tab" ng-class="{sel: tab=='warp'}" ng-click="tab='warp'">Frame Warp</div>
-      <div class="tab" ng-class="{sel: tab=='guide'}" ng-click="tab='guide'">Setup guide</div>
+      <div class="tab" ng-class="{sel: tab=='guide'}" ng-click="tab='guide'">Overlay and keys</div>
     </div>
 
     <div class="body">
@@ -111,11 +131,6 @@
         </div>
         <div ng-if="st.dlss.installed">
           <div class="note" ng-if="!st.dlss.selected">Pick <b>DLSS</b> as anti-aliasing in Options &gt; Graphics to use these.</div>
-          <div class="stats" ng-if="st.native">
-            <div class="stat"><div class="k">Rendered</div><div class="v">{{st.native.renderFps ? (st.native.renderFps | number:0) : '-'}}</div></div>
-            <div class="stat"><div class="k">Shown</div><div class="v">{{st.native.outputFps ? (st.native.outputFps | number:0) : '-'}}</div></div>
-            <div class="stat"><div class="k">Frame gen</div><div class="v">{{st.native.multiplier > 1 ? st.native.multiplier + 'x' : 'Off'}}</div></div>
-          </div>
           <div class="label">DLSS 5</div>
           <div class="row" ng-repeat="o in st.options.dlss track by o.key" ng-if="visible('dlss', o)">
             <div ng-if="o.kind=='bool'" class="line">
@@ -170,7 +185,18 @@
 
       <!-- Setup guide -->
       <div ng-if="tab=='guide'">
-        <div class="label">Keys</div>
+        <div class="label">Performance overlay</div>
+        <div class="row">
+          <div class="line">
+            <span class="name">Show it while driving</span>
+            <span class="switch" ng-class="{on: st.prefs.overlay}" ng-click="setOverlay(!st.prefs.overlay)"></span>
+          </div>
+          <div class="seg" ng-if="st.prefs.overlay">
+            <span ng-repeat="c in st.options.corners track by $index" ng-class="{sel: st.prefs.corner===c[0]}" ng-click="setCorner(c[0])">{{c[1]}}</span>
+          </div>
+          <div class="help">A small readout in the corner: Frame Warp on or off, frame generation, base and output fps.</div>
+        </div>
+        <div class="label" style="margin-top:12px">Keys</div>
         <div class="keys">
           <kbd>{{st.hub.panelKey}}</kbd><span>Open or close this panel</span>
           <kbd>{{st.hub.toggleKey}}</kbd><span>Frame Warp on or off</span>

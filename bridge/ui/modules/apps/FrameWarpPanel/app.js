@@ -19,7 +19,9 @@ angular.module('beamng.apps')
       input.addEventListener('input', function () {
         dragging = true;
         var v = Number(input.value);
-        scope.$evalAsync(function () { scope.set(group(), option().key, v, true); });
+        // Resolution changes rebuild DLSS buffers, so those wait until the slider is let go.
+        if (option().applyOnRelease) scope.$evalAsync(function () { scope.preview(option().key, v); });
+        else scope.$evalAsync(function () { scope.set(group(), option().key, v, true); });
       });
       input.addEventListener('change', function () {
         var v = Number(input.value);
@@ -81,6 +83,7 @@ angular.module('beamng.apps')
         delete scope.edit[key];
         send(group, key, v);
       };
+      scope.preview = function (key, v) { scope.edit[key] = {v: Number(v), until: Date.now() + 60000}; };
       function send(group, key, v) {
         lua((group === 'dlss' ? 'setDlss(' : 'setWarp(') + luaString(key) + ',' + luaValue(v) + ')');
       }
@@ -99,9 +102,19 @@ angular.module('beamng.apps')
         // DLSS Multi Frame Generation (3x and up) needs an RTX 50 card.
         return !(o.key === 'BeamNGNativeFG' && c[0] > 2 && !(scope.st && scope.st.hub.rtx50));
       };
+      function resolutionName(v) {
+        if (v >= 0.97) return 'Native';
+        if (v >= 0.74) return 'Quality';
+        if (v >= 0.6) return 'Balanced';
+        return 'Performance';
+      }
       scope.format = function (o, v) {
         if (v === null || v === undefined) return '';
         if (o.zeroText && Number(v) === 0) return o.zeroText;
+        if (o.pct) {
+          var t = Math.round(Number(v) * 100) + '%';
+          return o.levels ? t + '  ' + resolutionName(Number(v)) : t;
+        }
         var fmt = o.fmt || '%.2f';
         var m = /%\.(\d)f/.exec(fmt);
         var text = m ? Number(v).toFixed(Number(m[1])) : String(Math.round(Number(v)));
@@ -113,15 +126,12 @@ angular.module('beamng.apps')
       scope.preset = function (id) { lua('applyPreset(' + luaString(id) + ')'); };
       scope.resetDlss = function () { lua('resetDlss()'); };
       scope.resetWarp = function () { lua('resetWarp()'); };
+      scope.setOverlay = function (v) { lua('setOverlay(' + (v ? 'true' : 'false') + ')'); };
+      scope.setCorner = function (c) { lua('setOverlayCorner(' + luaString(c) + ')'); };
 
       // ---- status -------------------------------------------------------------------------------------------
-      scope.fps = function () {
-        var st = scope.st;
-        if (!st) return null;
-        if (st.native && st.native.outputFps) return Math.round(st.native.outputFps);
-        if (st.hub.presentFps) return Math.round(st.hub.presentFps);
-        return null;
-      };
+      scope.perf = function () { return (scope.st && scope.st.perf) || {}; };
+      scope.fps = function () { return scope.perf().outFps || null; };
       scope.problem = function () {
         var h = scope.st && scope.st.hub;
         if (!h) return 'Starting...';
@@ -130,9 +140,7 @@ angular.module('beamng.apps')
         if (!h.runtime) return "NVIDIA's Frame Warp file is missing. Run the installer again.";
         return null;
       };
-      scope.warpOn = function () {
-        return scope.st && scope.st.hub.running && scope.st.warp.values.Enabled === true && !scope.problem();
-      };
+      scope.warpOn = function () { return scope.perf().warpOn === true; };
     }
   };
 }]);
