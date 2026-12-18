@@ -35,7 +35,7 @@ extern "C" __declspec(dllexport) const char* DESCRIPTION =
 
 namespace {
 
-constexpr const char* kHubVersion = "3.0.12";
+constexpr const char* kHubVersion = "3.0.13";
 
 // ------------------------------------------------------------------------------------------------
 // Reflex2Warp settings layouts
@@ -486,10 +486,9 @@ bool rt_park(bool park) {
     }
     return changed;
 }
-// ReShade's preset remembers which effects were on and builds those effects as soon as it loads them. Before ReShade
-// reads it (this add-on loads when the game creates its graphics device, before the first frame), take the two ray
-// tracing techniques out of its list, so only the panel ever turns them on, and only in steps. Also put the depth
-// settings for the two effects in the preset, so turning ray tracing on never needs ReShade to rebuild them.
+// ReShade's preset remembers which effects were on and builds those effects as soon as it loads them. Before the
+// reload that brings the ray tracing effects in, take their two techniques out of its list, so only the panel turns
+// them on, and only in steps. Also put their depth settings there, so they don't need building twice.
 std::wstring reshade_preset_path() {
     const std::wstring ini = g_bin64 + L"ReShade.ini";
     auto full = [&](std::wstring v) {
@@ -878,6 +877,22 @@ void on_reshade_present(reshade::api::effect_runtime* rt) {
         std::lock_guard<std::mutex> lock(g_rt_mutex);
         g_rt_note = "off";
         return;
+    }
+    if (want.enabled && !g_rt_active) {
+        // First time on in this session: take the two techniques out of ReShade's preset (so the reload can't turn
+        // both on at once) and put their depth settings there, then put the files back and have ReShade load them.
+        g_rt_active = true;
+        rt_prepare_preset(want.reversed, want.upside);
+        if (rt_park(false)) {
+            log(reshade::log::level::info, "ray tracing: loading the effects");
+            rt_guard_write("loading the ray tracing effects");
+            rt->reload_effect_next_frame(nullptr);
+            a->gen = gen;
+            a->retry_at = GetTickCount64() + 1000;
+            std::lock_guard<std::mutex> lock(g_rt_mutex);
+            g_rt_note = "loading the effects";
+            return;
+        }
     }
     a->gen = gen;
     rt_apply(rt, *a, want);
@@ -1327,17 +1342,10 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved) {
             g_layouts.push_back(make_layout("Reflex2Warp 0.6", kLayoutNext, std::size(kLayoutNext)));
             find_folders();
             rt_load();
-            rt_park(false);  // 3.0.10 and 3.0.11 kept the effects renamed; ReShade now compiles them at start (it builds nothing)
+            // Keep the effects renamed until ray tracing is turned on, so ReShade doesn't see them while BeamNG starts.
+            // (3.0.9 and 3.0.12 let ReShade find them at start, and both could stop BeamNG from starting.)
+            rt_park(true);
             g_rt_installed = rt_files_present();
-            g_rt_active = true;
-            if (g_rt_installed) {
-                RtState st;
-                {
-                    std::lock_guard<std::mutex> lock(g_rt_mutex);
-                    st = g_rt;
-                }
-                rt_prepare_preset(st.reversed, st.upside);
-            }
             g_next_locate = GetTickCount64() + 1500;
             reshade::register_event<reshade::addon_event::present>(on_present);
             reshade::register_event<reshade::addon_event::destroy_swapchain>(on_destroy_swapchain);
