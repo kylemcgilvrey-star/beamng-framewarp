@@ -33,7 +33,7 @@ extern "C" __declspec(dllexport) const char* DESCRIPTION =
 
 namespace {
 
-constexpr const char* kHubVersion = "3.0.5";
+constexpr const char* kHubVersion = "3.0.6";
 
 // ------------------------------------------------------------------------------------------------
 // Reflex2Warp settings layouts
@@ -446,11 +446,26 @@ bool parse_request(const std::string& text, long long& seq, std::vector<Pending>
 }
 
 void poll_request() {
+    // The panel writes this file only when something changes: skip the read while its time and size stay the same.
+    static FILETIME last_write{};
+    static DWORD last_size = 0;
+    static bool seen = false;
+    const std::wstring path = g_fwdir + L"\\fw_request.json";
+    WIN32_FILE_ATTRIBUTE_DATA fa{};
+    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fa)) return;
+    // Read anyway once a second, for drives whose file times are coarse.
+    static ULONGLONG last_read = 0;
+    const ULONGLONG tick = GetTickCount64();
+    if (seen && CompareFileTime(&fa.ftLastWriteTime, &last_write) == 0 && fa.nFileSizeLow == last_size && tick - last_read < 1000) return;
+    last_read = tick;
     std::string text;
-    if (!read_file(g_fwdir + L"\\fw_request.json", text)) return;
+    if (!read_file(path, text)) return;
     long long seq;
     std::vector<Pending> values;
     if (!parse_request(text, seq, values)) return;  // half-written: try again next time
+    last_write = fa.ftLastWriteTime;
+    last_size = fa.nFileSizeLow;
+    seen = true;
     std::lock_guard<std::mutex> lock(g_mutex);
     if (seq == g_applied_seq) return;
     if (g_applied_seq < 0 && !values.empty()) {
@@ -499,12 +514,15 @@ bool game_in_foreground() {
     return pid == GetCurrentProcessId();
 }
 
+int g_locate_tries = 0;  // guarded by g_mutex
+std::atomic<bool> g_live_flag{false};
+
 bool down(int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; }
 
 std::atomic<void*> g_game_hwnd{nullptr};
 
 // The refresh rate of the monitor BeamNG's window is on, for the frame cap that matches frame generation to it.
-unsigned refresh_hz() {
+unsigned refresh_hz_now() {
     HWND w = static_cast<HWND>(g_game_hwnd.load());
     if (!w) return 0;
     HMONITOR m = MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST);
@@ -515,6 +533,18 @@ unsigned refresh_hz() {
     dm.dmSize = sizeof(dm);
     if (!EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm)) return 0;
     return dm.dmDisplayFrequency > 1 ? unsigned(dm.dmDisplayFrequency) : 0;
+}
+
+// Asked every few seconds only: the window rarely moves to another monitor. Worker thread only.
+unsigned refresh_hz() {
+    static unsigned hz = 0;
+    static ULONGLONG at = 0;
+    const ULONGLONG now = GetTickCount64();
+    if (hz == 0 || now - at >= 5000) {
+        hz = refresh_hz_now();
+        at = now;
+    }
+    return hz;
 }
 
 void on_present(reshade::api::command_queue*, reshade::api::swapchain* swapchain, const reshade::api::rect*, const reshade::api::rect*, uint32_t,
@@ -536,12 +566,16 @@ void on_present(reshade::api::command_queue*, reshade::api::swapchain* swapchain
     }
     g_lod_down = lod;
 
-    std::lock_guard<std::mutex> lock(g_mutex);
+    // Never make a frame wait: if the worker holds the lock (writing the status file), try again next frame.
+    std::unique_lock<std::mutex> lock(g_mutex, std::try_to_lock);
+    if (!lock.owns_lock()) return;
     block_alive();
     if (!g_block && GetTickCount64() >= g_next_locate) {
-        // Reflex2Warp reads its ini on its first present; give it a moment, then look (and retry every few seconds).
+        // Reflex2Warp reads its ini on its first present; give it a moment, then look (and retry every few seconds,
+        // then every half minute, so a search that keeps failing doesn't cost a frame every few seconds).
         locate();
-        g_next_locate = GetTickCount64() + 4000;
+        g_locate_tries = g_locate_tries + 1;
+        g_next_locate = GetTickCount64() + (g_locate_tries < 8 ? 4000 : 30000);
     }
     if (g_pending.empty()) return;
     if (g_block) {
@@ -651,8 +685,30 @@ void write_status(double fps) {
         }
     }
 
+    // What Reflex2Warp.ini holds, for when the settings aren't live. Read outside the lock (each key opens the file)
+    // and at most every two seconds.
+    static std::string ini_part;
+    static ULONGLONG ini_at = 0;
+    if (!g_live_flag.load() && (ini_part.empty() || GetTickCount64() - ini_at >= 2000)) {
+        ini_part.clear();
+        bool first_ini = true;
+        for (const Field& f : kLayoutNext) {
+            if (f.key[0] == '#') continue;
+            const std::wstring v = ini_get(r2w_ini(), L"Reflex2Warp", wide(f.key).c_str(), L"");
+            if (v.empty()) continue;
+            const std::string u = utf8(v);
+            const double d = std::atof(u.c_str());
+            if (f.type == T::B) std::snprintf(line, sizeof(line), "%s\n\"%s\":%s", first_ini ? "" : ",", f.key, d != 0.0 ? "true" : "false");
+            else std::snprintf(line, sizeof(line), "%s\n\"%s\":%.6g", first_ini ? "" : ",", f.key, d);
+            ini_part += line;
+            first_ini = false;
+        }
+        ini_at = GetTickCount64();
+    }
+
     std::lock_guard<std::mutex> lock(g_mutex);
     block_alive();
+    g_live_flag = g_block != nullptr;
     std::snprintf(line, sizeof(line), "\"live\":%s,\n\"layout\":\"%s\",\n\"liveReason\":\"%s\",\n\"appliedSeq\":%lld,\n", g_block ? "true" : "false",
                   g_layout ? g_layout->name : "", json_escape(g_live_reason).c_str(), g_applied_seq);
     s += line;
@@ -671,17 +727,7 @@ void write_status(double fps) {
         }
     } else {
         // Not live: report what is in Reflex2Warp.ini (what the next start will use).
-        for (const Field& f : kLayoutNext) {
-            if (f.key[0] == '#') continue;
-            const std::wstring v = ini_get(r2w_ini(), L"Reflex2Warp", wide(f.key).c_str(), L"");
-            if (v.empty()) continue;
-            const std::string u = utf8(v);
-            const double d = std::atof(u.c_str());
-            if (f.type == T::B) std::snprintf(line, sizeof(line), "%s\n\"%s\":%s", first ? "" : ",", f.key, d != 0.0 ? "true" : "false");
-            else std::snprintf(line, sizeof(line), "%s\n\"%s\":%.6g", first ? "" : ",", f.key, d);
-            s += line;
-            first = false;
-        }
+        s += ini_part;
     }
     s += "\n}\n}\n";
     write_file_atomic(g_fwdir + L"\\fw_status.json", s);
@@ -701,7 +747,7 @@ void worker() {
             last_count = c;
             last_count_time = now;
         }
-        if (g_status_now.exchange(false) || now - last_status >= 250) {
+        if (g_status_now.exchange(false) || now - last_status >= 500) {
             write_status(fps);
             last_status = now;
         }

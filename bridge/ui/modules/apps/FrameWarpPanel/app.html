@@ -117,6 +117,7 @@
         <div><div class="k">Rendered</div><div class="v">{{perf().baseFps || '--'}}<small ng-if="perf().baseFps">fps</small></div></div>
         <div><div class="k">Frame gen</div><div class="v" ng-class="perf().fgOn ? 'on' : (perf().fg == 'Waiting' ? 'warn' : 'off')">{{perf().fg || 'Off'}}</div></div>
         <div><div class="k">Frame Warp</div><div class="v" ng-class="perf().warpTone">{{perf().warp || '--'}}</div></div>
+        <div ng-if="perf().low1Fps"><div class="k">1% low</div><div class="v" ng-class="perf().paceTone == 'on' ? '' : 'warn'">{{perf().low1Fps}}<small>fps</small></div></div>
         <div ng-if="perf().dlss5"><div class="k">DLSS 5</div><div class="v" ng-class="perf().dlss5 == 'On' ? 'on' : 'off'">{{perf().dlss5}}</div></div>
         <div ng-if="perf().vram"><div class="k">VRAM</div><div class="v" ng-class="perf().vramTone == 'on' ? '' : 'warn'">{{perf().vram}}</div></div>
       </div>
@@ -131,7 +132,7 @@
     <div class="body">
       <div class="note" ng-if="problem()">{{problem()}}</div>
       <div class="note ok" ng-if="st.message">{{st.message}}</div>
-      <div class="note" ng-if="lastSessionText()">{{lastSessionText()}} <span class="link" ng-click="dismissLastSession()">Dismiss</span></div>
+      <div class="note" ng-if="lastSessionText()">{{lastSessionText()}} <span class="link" ng-click="useSaferSettings()">Use safer settings</span> <span class="link" ng-click="dismissLastSession()">Dismiss</span></div>
 
       <div class="presets" ng-if="tab=='dlss' || tab=='warp'">
         <div class="preset" ng-repeat="p in st.options.presets track by p.id" ng-click="preset(p.id)">
@@ -259,7 +260,10 @@
           <div class="seg" ng-if="st.prefs.overlay">
             <span ng-repeat="c in st.options.corners track by $index" ng-class="{sel: st.prefs.corner===c[0]}" ng-click="setCorner(c[0])">{{c[1]}}</span>
           </div>
-          <div class="help">A small readout in the corner: Frame Warp on or off, frame generation, base and output fps.</div>
+          <div class="seg" ng-if="st.prefs.overlay">
+            <span ng-repeat="c in st.options.overlayStyles track by $index" ng-class="{sel: st.prefs.overlayStyle===c[0]}" ng-click="setOverlayStyle(c[0])">{{c[1]}}</span>
+          </div>
+          <div class="help">A small readout in the corner: Frame Warp on or off, frame generation, base and output fps, and the 1% low (the average frame rate of the slowest 1% of rendered frames; close to the frame rate means smooth). Compact shows the frame rate and one line.</div>
         </div>
         <div class="label" style="margin-top:12px">Keys</div>
         <div class="keys">

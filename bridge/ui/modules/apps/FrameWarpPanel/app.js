@@ -129,6 +129,8 @@ angular.module('beamng.apps')
       scope.resetDlss = function () { lua('resetDlss()'); };
       scope.resetWarp = function () { lua('resetWarp()'); };
       scope.setOverlay = function (v) { lua('setOverlay(' + (v ? 'true' : 'false') + ')'); };
+      scope.setOverlayStyle = function (v) { lua('setOverlayStyle(' + luaString(v) + ')'); };
+      scope.useSaferSettings = function () { lua('useSaferSettings()'); };
       scope.setCorner = function (c) { lua('setOverlayCorner(' + luaString(c) + ')'); };
       scope.setMatchCap = function (v) { lua('setMatchCap(' + (v ? 'true' : 'false') + ')'); };
       scope.capText = function () {

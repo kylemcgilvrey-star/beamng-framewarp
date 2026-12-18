@@ -9,7 +9,7 @@
 local M = {}
 
 local TAG = 'FrameWarp'
-local VERSION = '3.0.5'
+local VERSION = '3.0.6'
 local DIR = '/settings/framewarp/'
 local STATUS_FILE = DIR .. 'fw_status.json'
 local REQUEST_FILE = DIR .. 'fw_request.json'
@@ -21,6 +21,7 @@ local PREFS_FILE = DIR .. 'panel.json'          -- the panel's own choices: over
 local lod = nil
 local vramGuard   -- defined with the LOD functions
 local lastSessionText   -- defined with the Frame Warp tab
+local overlayState, overlayStateAt = nil, 0   -- what the overlay shows, rebuilt five times a second
 do
   local ok, m = pcall(require, 'ge/extensions/frameWarpLod')
   if ok and type(m) == 'table' then lod = m else log('W', 'FrameWarp', 'LOD settings unavailable: ' .. tostring(m)) end
@@ -119,6 +120,34 @@ local clock = 0             -- seconds since load, from onUpdate's real frame ti
 local function now() return clock end
 local localFps = nil         -- BeamNG's own frame rate, counted here, for when no hub reports one (Vulkan)
 local fpsFrames, fpsTime = 0, 0
+-- Frame pacing of the rendered frames: the last few seconds of frame times, summed up once a second as the
+-- 1% low (the average frame rate of the slowest 1% of frames) and a count of hitches (frames over 2.5x the median).
+local PACE_N = 600
+local paceBuf, paceHead, paceCount, paceTimer = {}, 0, 0, 0
+local pacing = nil            -- {low1 = fps, hitches = n, median = ms}
+local function addFrameTime(dt)
+  if not dt or dt <= 0 or dt > 0.5 then return end           -- loading screens and pauses are not frames to judge
+  paceHead = paceHead % PACE_N + 1
+  paceBuf[paceHead] = dt
+  if paceCount < PACE_N then paceCount = paceCount + 1 end
+end
+local function updatePacing(dt)
+  paceTimer = paceTimer + (dt or 0)
+  if paceTimer < 1 then return end
+  paceTimer = 0
+  if paceCount < 60 then pacing = nil return end
+  local sorted = {}
+  for i = 1, paceCount do sorted[i] = paceBuf[i] end
+  table.sort(sorted)
+  local median = sorted[math.floor(paceCount / 2) + 1]
+  local n1, slow = math.max(1, math.floor(paceCount * 0.01)), 0
+  for i = paceCount - n1 + 1, paceCount do slow = slow + sorted[i] end
+  local hitches = 0
+  for i = paceCount, 1, -1 do
+    if sorted[i] > median * 2.5 and sorted[i] > 0.025 then hitches = hitches + 1 else break end
+  end
+  pacing = {low1 = math.floor(n1 / slow + 0.5), hitches = hitches, median = median * 1000}
+end
 local renderer = nil         -- 'vulkan' or 'dx12' when the game tells us; nil when it doesn't
 local splitOn = false        -- split screen running (several players)
 local lastSession = nil      -- what was running when BeamNG last stopped without closing normally
@@ -191,7 +220,8 @@ M.resolutionName = resolutionName
 -- Panel preferences (kept in /settings/framewarp/panel.json)
 -- ---------------------------------------------------------------------------------------------------------------
 local prefs = {overlay = true, corner = 'topright', pendingFg = nil, matchCap = true, capBase = nil,
-  splitPause = true, splitPaused = false}
+  splitPause = true, splitPaused = false, overlayStyle = 'full'}
+local STYLES = {{'full', 'Full'}, {'compact', 'Compact'}}
 local CORNERS = {{'topleft', 'Top left'}, {'topright', 'Top right'}, {'bottomleft', 'Bottom left'}, {'bottomright', 'Bottom right'}}
 
 local function loadPrefs()
@@ -201,6 +231,7 @@ local function loadPrefs()
   if not ok or type(data) ~= 'table' then return end
   if type(data.overlay) == 'boolean' then prefs.overlay = data.overlay end
   for _, c in ipairs(CORNERS) do if data.corner == c[1] then prefs.corner = c[1] end end
+  for _, c in ipairs(STYLES) do if data.overlayStyle == c[1] then prefs.overlayStyle = c[1] end end
   if tonumber(data.pendingFg) then prefs.pendingFg = math.floor(tonumber(data.pendingFg)) end
   if type(data.matchCap) == 'boolean' then prefs.matchCap = data.matchCap end
   if type(data.splitPause) == 'boolean' then prefs.splitPause = data.splitPause end
@@ -212,7 +243,8 @@ end
 
 local function savePrefs()
   pcall(jsonWriteFile, PREFS_FILE, {overlay = prefs.overlay, corner = prefs.corner, pendingFg = prefs.pendingFg,
-    matchCap = prefs.matchCap, capBase = prefs.capBase, splitPause = prefs.splitPause, splitPaused = prefs.splitPaused}, true)
+    matchCap = prefs.matchCap, capBase = prefs.capBase, splitPause = prefs.splitPause, splitPaused = prefs.splitPaused,
+    overlayStyle = prefs.overlayStyle}, true)
 end
 
 -- ---------------------------------------------------------------------------------------------------------------
@@ -425,6 +457,12 @@ local function perf(st)
     p.vramPct = math.floor(used * 100 / budget + 0.5)
     p.vramTone = p.vramPct >= 95 and 'bad' or (p.vramPct >= 85 and 'warn' or 'on')
   end
+  if pacing then
+    p.low1Fps = pacing.low1
+    p.hitches = pacing.hitches
+    -- Smooth when the slowest frames still run at most half again as long as a typical one.
+    p.paceTone = (pacing.low1 * 1.5 >= 1000 / pacing.median) and 'on' or 'warn'
+  end
   p.dlss5 = st.dlss.installed and (n and n.nrActive and 'On' or (st.dlss.values.BeamNGNativeNR and 'Waiting' or 'Off')) or nil
   return p
 end
@@ -462,9 +500,9 @@ local function state()
       renderFps = tonumber(native.renderFps), outputFps = tonumber(native.outputFps),
       multiplier = tonumber(native.activeMultiplier), nrActive = native.nrActive == true,
     } or nil,
-    options = {dlss = dlss, warp = warp, presets = presets, corners = CORNERS,
+    options = {dlss = dlss, warp = warp, presets = presets, corners = CORNERS, overlayStyles = STYLES,
       lod = lod and lod.options() or {}, lodPresets = lod and lod.presets() or {}},
-    prefs = {overlay = prefs.overlay, corner = prefs.corner, matchCap = prefs.matchCap, splitPause = prefs.splitPause},
+    prefs = {overlay = prefs.overlay, corner = prefs.corner, overlayStyle = prefs.overlayStyle, matchCap = prefs.matchCap, splitPause = prefs.splitPause},
     cap = capInfo,
     renderer = renderer,
     split = {on = splitOn, paused = prefs.splitPaused and splitOn, pause = prefs.splitPause},
@@ -480,7 +518,16 @@ local function state()
   return st
 end
 
+-- The windows draw every frame; building the whole state ten times a second is enough for them.
+local frameStateCache, frameStateAt = nil, -1
+local function frameState()
+  local t = now()
+  if not frameStateCache or t - frameStateAt >= 0.1 or t < frameStateAt then frameStateCache, frameStateAt = state(), t end
+  return frameStateCache
+end
+
 local function push()
+  frameStateCache = nil
   guihooks.trigger('FrameWarpState', state())
 end
 
@@ -579,6 +626,13 @@ function M.setOverlay(v)
 end
 
 function M.toggleOverlay() M.setOverlay(not prefs.overlay) end
+
+function M.setOverlayStyle(v)
+  for _, x in ipairs(STYLES) do if x[1] == v then prefs.overlayStyle = v end end
+  overlayState = nil
+  savePrefs()
+  push()
+end
 
 function M.setOverlayCorner(c)
   for _, x in ipairs(CORNERS) do if x[1] == c then prefs.corner = c end end
@@ -743,6 +797,31 @@ local function loadLastSession()
     lastSession = s
     log('W', TAG, 'BeamNG did not close normally last time. It was running: ' .. tostring(jsonEncode and jsonEncode(s) or ''))
   end
+end
+
+-- After a crash: the settings least likely to load the GPU, kept until the player changes them.
+function M.useSaferSettings()
+  local done = {}
+  local fg = tonumber(settings.getValue('BeamNGNativeFG')) or 0
+  if fg > 2 then
+    M.setDlss('BeamNGNativeFG', 2)
+    done[#done + 1] = 'frame generation 2x'
+  end
+  if hubFresh() and warpValue(warpByKey.Enabled) == true then
+    setWarpValue('Enabled', false)
+    done[#done + 1] = 'Frame Warp off (F4 turns it back on)'
+  end
+  if lod and lod.state and lod.state().enabled then
+    pcall(lod.setEnabled, false)
+    done[#done + 1] = 'LOD menu back to game values'
+  end
+  if not prefs.matchCap then
+    M.setMatchCap(true)
+    done[#done + 1] = 'frame rate matched to your display'
+  end
+  M.dismissLastSession()
+  say(#done > 0 and ('Safer settings: ' .. table.concat(done, ', ')) or 'Your settings are already the safer ones')
+  push()
 end
 
 function M.dismissLastSession()
@@ -976,6 +1055,10 @@ local function drawStatusStrip(st)
   statusPair('Frame gen', p.fg, p.fgOn and 'on' or 'off', 280)
   statusPair('Base fps', p.baseFps and tostring(p.baseFps) or '-', nil, 90); ui.sameLine(200)
   statusPair('Output fps', p.outFps and tostring(p.outFps) or '-', p.fgOn and 'on' or nil, 280)
+  if p.low1Fps then
+    statusPair('1% low', tostring(p.low1Fps), p.paceTone == 'warn' and 'warn' or nil, 90); ui.sameLine(200)
+    statusPair('Hitches', tostring(p.hitches or 0), (p.hitches or 0) > 0 and 'warn' or nil, 280)
+  end
 end
 
 local GROUPS_DLSS = {
@@ -1092,6 +1175,9 @@ local function drawDisplay(st)
   end
   ui.dimWrapped('Shows whether Frame Warp and frame generation are on, the base frame rate and the frame rate you see.')
   choiceRow({key = 'fwcorner', label = 'Position', choices = CORNERS}, prefs.corner, M.setOverlayCorner)
+  choiceRow({key = 'fwstyle', label = 'Style', choices = STYLES}, prefs.overlayStyle, M.setOverlayStyle)
+  ui.dimWrapped('Compact shows the frame rate and one line for frame generation and Frame Warp. The 1% low is the '
+    .. 'average frame rate of the slowest 1% of rendered frames over the last few seconds: close to the frame rate means smooth.')
 end
 
 local function drawSetup(st)
@@ -1192,7 +1278,7 @@ local function drawWindow()
   ui = ui or makeUi()
   openPtr = openPtr or im.BoolPtr(true)
   openPtr[0] = true
-  local st = state()
+  local st = frameState()
   local h = st.hub
   pushedColors, pushedVars = 0, 0
   if im.SetNextWindowSize and im.ImVec2 then im.SetNextWindowSize(im.ImVec2(470, 660), im.Cond_FirstUseEver) end
@@ -1210,6 +1296,8 @@ local function drawWindow()
       if im.PushTextWrapPos then im.PushTextWrapPos(0) end
       ui.colored(ORANGE, lastSessionText(st.lastSession))
       if im.PopTextWrapPos then im.PopTextWrapPos() end
+      if ui.button('Use safer settings##fwsafe') then M.useSaferSettings() end
+      ui.sameLine()
       if ui.button('Dismiss##fwlast') then M.dismissLastSession() end
     end
     if st.message then ui.colored(GREEN, st.message) end
@@ -1248,7 +1336,6 @@ end
 -- Performance overlay: a small box in a corner of the screen that ignores the mouse
 -- ---------------------------------------------------------------------------------------------------------------
 local overlayFailed = false
-local overlayState, overlayStateAt = nil, 0
 
 local function displaySize()
   local ok, w, hgt = pcall(function()
@@ -1267,7 +1354,7 @@ local function drawLodWindow()
   ui = ui or makeUi()
   lodPtr = lodPtr or im.BoolPtr(true)
   lodPtr[0] = true
-  local st = state()
+  local st = frameState()
   pushedColors, pushedVars = 0, 0
   if im.SetNextWindowSize and im.ImVec2 then im.SetNextWindowSize(im.ImVec2(430, 600), im.Cond_FirstUseEver) end
   pushTheme()
@@ -1325,12 +1412,24 @@ local function drawOverlay()
     ui.colored(GREEN, 'FPS')
     if p.outMs then ui.sameLine(); ui.colored(LABEL, string.format('%.1f ms', p.outMs)) end
     ui.separator()
+    if prefs.overlayStyle == 'compact' then
+      local fgText = p.fgOn and (string.upper(p.fg) .. ' FG') or 'FG OFF'
+      ui.colored(p.fgOn and GREEN or GREY, fgText)
+      ui.sameLine()
+      ui.colored(p.warpTone == 'on' and GREEN or p.warpTone == 'warn' and ORANGE or GREY,
+        p.warpTone == 'on' and 'WARP ON' or ('WARP ' .. string.upper(p.warp or '--')))
+      if p.vramTone and p.vramTone ~= 'on' then ui.colored(ORANGE, 'VRAM ' .. p.vram) end
+      return
+    end
     local rows = {
       {'RENDERED', p.baseFps and (p.baseFps .. ' fps') or '--', WHITE},
       {'FRAME GEN', p.fgOn and string.upper(p.fg) or (p.fg == 'Waiting' and 'WAITING' or 'OFF'),
         p.fgOn and GREEN or (p.fg == 'Waiting' and ORANGE or GREY)},
       {'FRAME WARP', string.upper(p.warp or '--'), p.warpTone == 'on' and GREEN or p.warpTone == 'warn' and ORANGE or GREY},
     }
+    if p.low1Fps and prefs.overlayStyle ~= 'compact' then
+      rows[#rows + 1] = {'1% LOW', p.low1Fps .. ' fps', p.paceTone == 'on' and WHITE or ORANGE}
+    end
     if p.dlss5 then rows[#rows + 1] = {'DLSS 5', string.upper(p.dlss5), p.dlss5 == 'On' and GREEN or GREY} end
     if p.vram then rows[#rows + 1] = {'VRAM', p.vram, p.vramTone == 'on' and WHITE or ORANGE} end
     local x = 0
@@ -1351,7 +1450,9 @@ end
 -- ---------------------------------------------------------------------------------------------------------------
 -- Hooks
 -- ---------------------------------------------------------------------------------------------------------------
+local pollCount = 0
 local function poll()
+  pollCount = pollCount + 1
   local s = readJson(STATUS_FILE)
   if s then
     hub, hubReadAt = s, now()
@@ -1367,10 +1468,11 @@ local function poll()
     end
     settlePending()
   end
-  native = readJson(NATIVE_STATUS_FILE) or native
+  -- DLSS 5's own status changes about once a second, so a third of the polls is plenty.
+  if pollCount % 3 == 1 then native = readJson(NATIVE_STATUS_FILE) or native end
 
-  -- 2.x compatibility: an older hub's ReShade panel asking for DLSS 5 changes.
-  local old = readJson(OLD_REQUEST_FILE)
+  -- 2.x compatibility: an older hub's ReShade panel asking for DLSS 5 changes. Rare, so every few seconds.
+  local old = (pollCount % 20 == 1) and readJson(OLD_REQUEST_FILE) or nil
   if old and old.seq ~= lastOldSeq then
     if lastOldSeq ~= nil then
       for _, o in ipairs(dlss) do if old[o.key] ~= nil then setDlssValue(o.key, old[o.key]) end end
@@ -1383,6 +1485,11 @@ function M.onUpdate(dtReal)
   dtReal = dtReal or 0
   clock = clock + dtReal
   fpsFrames, fpsTime = fpsFrames + 1, fpsTime + dtReal
+  addFrameTime(dtReal)
+  do
+    local ok, err = pcall(updatePacing, dtReal)
+    if not ok then log('W', TAG, 'frame pacing: ' .. tostring(err)) end
+  end
   if fpsTime >= 0.5 then
     localFps = fpsFrames / fpsTime
     fpsFrames, fpsTime = 0, 0

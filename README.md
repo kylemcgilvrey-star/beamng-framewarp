@@ -45,9 +45,13 @@ Controllers and wheels work: the warp follows the game's camera rather than the 
 
 Split screen: DLSS 5 and frame generation keep running. Frame Warp turns the whole screen with one camera per frame, so in split screen it would turn every player with player 1's view. The panel pauses Frame Warp while split screen runs and turns it back on afterwards ("Pause Frame Warp in split screen", on by default). Warping each player's view on its own would need changes deep inside Reflex2Warp and NVIDIA's Latewarp, which this mod doesn't attempt.
 
+### Performance overlay
+
+The overlay shows the frame rate you see, the rendered frame rate, frame generation, Frame Warp, DLSS 5, video memory and the 1% low: the average frame rate of the slowest 1% of rendered frames over the last few seconds. Close to the rendered frame rate means smooth; far below it means hitches, which the panel also counts. A Compact style shows only the frame rate and one line for frame generation and Frame Warp.
+
 ### If the game crashes
 
-The panel keeps a short record of what was running (frame generation, Frame Warp, DLSS 5, frame rate, video memory peak). If BeamNG doesn't close normally, the panel shows that record the next time it starts, which helps tell what was on when it crashed.
+The panel keeps a short record of what was running (frame generation, Frame Warp, DLSS 5, frame rate, video memory peak). If BeamNG doesn't close normally, the panel shows that record the next time it starts, which helps tell what was on when it crashed. "Use safer settings" there sets frame generation to 2x if it was higher, turns Frame Warp off (F4 turns it back on), puts the LOD menu back to game values and matches the frame rate to your display.
 
 ### What you need
 
