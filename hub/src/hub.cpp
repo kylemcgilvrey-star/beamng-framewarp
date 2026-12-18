@@ -17,6 +17,7 @@
 #include <reshade.hpp>
 #include <dxgi1_4.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdio>
@@ -33,7 +34,7 @@ extern "C" __declspec(dllexport) const char* DESCRIPTION =
 
 namespace {
 
-constexpr const char* kHubVersion = "3.0.8";
+constexpr const char* kHubVersion = "3.0.9";
 
 // ------------------------------------------------------------------------------------------------
 // Reflex2Warp settings layouts
@@ -252,6 +253,8 @@ std::vector<Pending> g_pending;   // values waiting for the present thread
 long long g_applied_seq = -1;
 std::string g_last_error;
 
+FILETIME g_started{};             // when the hub loaded (the game started)
+
 std::wstring r2w_ini() { return g_bin64 + L"Reflex2Warp.ini"; }
 
 int ini_int(const char* key, int def) {
@@ -405,6 +408,180 @@ void save_to_ini(const char* key, double v) {
 }
 
 // ------------------------------------------------------------------------------------------------
+// Optional ray-traced lighting (NiceGuy Lighting, a screen-space ReShade effect, fed by Vortigern's motion vectors)
+// ------------------------------------------------------------------------------------------------
+// The installer puts the two effects in reshade-shaders\Shaders\FrameWarpRT only when asked. They stay off until the
+// panel turns them on. The hub keeps the choice in settings\framewarp\fw_raytracing.ini [RayTracing] and applies it to every ReShade
+// runtime after each effect reload, so it doesn't depend on ReShade's preset.
+struct RtState {
+    int enabled = 0, mode = 1, quality = 1, debug = 0, reversed = 1, upside = 0;
+    double strength = 1.0, depthfade = 0.8;
+};
+struct RtKey { const char* key; double lo, hi; };
+const RtKey kRtKeys[] = {
+    {"RTEnabled", 0, 1}, {"RTMode", 0, 1}, {"RTQuality", 0, 4}, {"RTStrength", 0, 3}, {"RTDepthFade", 0, 1},
+    {"RTDebug", 0, 1}, {"RTDepthReversed", 0, 1}, {"RTDepthUpsideDown", 0, 1},
+};
+const RtKey* rt_key(const char* key) {
+    for (const RtKey& k : kRtKeys)
+        if (!std::strcmp(k.key, key)) return &k;
+    return nullptr;
+}
+std::mutex g_rt_mutex;              // guards g_rt and g_rt_gen
+RtState g_rt;
+long long g_rt_gen = 1;             // bumped on every change; each runtime remembers the one it applied
+std::atomic<bool> g_rt_installed{false}, g_rt_found{false}, g_rt_on{false};
+std::string g_rt_note = "not installed";  // guarded by g_rt_mutex
+
+// In the BeamNG user folder, so a reinstall (which rewrites FrameWarpHub.ini) keeps the choice.
+std::wstring hub_ini() { return g_fwdir + L"\\fw_raytracing.ini"; }
+bool rt_files_present() {
+    const std::wstring d = g_bin64 + L"reshade-shaders\\Shaders\\FrameWarpRT\\";
+    return exists(d + L"NGLighting.fx") && exists(d + L"vort_Motion.fx");
+}
+void rt_load() {
+    const std::wstring ini = hub_ini();
+    auto num = [&](const wchar_t* k, double def) {
+        const std::wstring v = ini_get(ini, L"RayTracing", k, L"");
+        return v.empty() ? def : _wtof(v.c_str());
+    };
+    std::lock_guard<std::mutex> lock(g_rt_mutex);
+    g_rt.enabled = int(num(L"Enabled", 0)) != 0;
+    g_rt.mode = int(num(L"Mode", 1)) != 0;
+    g_rt.quality = std::max(0, std::min(4, int(num(L"Quality", 1))));
+    g_rt.strength = std::max(0.0, std::min(3.0, num(L"Strength", 1.0)));
+    g_rt.depthfade = std::max(0.0, std::min(1.0, num(L"DepthFade", 0.8)));
+    g_rt.debug = 0;  // the debug view never survives a restart
+    g_rt.reversed = int(num(L"DepthReversed", 1)) != 0;
+    g_rt.upside = int(num(L"DepthUpsideDown", 0)) != 0;
+    ++g_rt_gen;
+}
+void rt_set(const std::string& key, double v) {
+    const wchar_t* ini_key = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(g_rt_mutex);
+        if (key == "RTEnabled") { g_rt.enabled = v != 0; ini_key = L"Enabled"; }
+        else if (key == "RTMode") { g_rt.mode = v != 0; ini_key = L"Mode"; }
+        else if (key == "RTQuality") { g_rt.quality = int(std::lround(v)); ini_key = L"Quality"; }
+        else if (key == "RTStrength") { g_rt.strength = v; ini_key = L"Strength"; }
+        else if (key == "RTDepthFade") { g_rt.depthfade = v; ini_key = L"DepthFade"; }
+        else if (key == "RTDebug") { g_rt.debug = v != 0; }
+        else if (key == "RTDepthReversed") { g_rt.reversed = v != 0; ini_key = L"DepthReversed"; }
+        else if (key == "RTDepthUpsideDown") { g_rt.upside = v != 0; ini_key = L"DepthUpsideDown"; }
+        ++g_rt_gen;
+    }
+    if (ini_key) {
+        wchar_t text[64];
+        std::swprintf(text, 64, L"%.4g", v);
+        WritePrivateProfileStringW(L"RayTracing", ini_key, text, hub_ini().c_str());
+    }
+}
+
+struct RtApplied { reshade::api::effect_runtime* runtime; long long gen; int reversed, upside; ULONGLONG retry_at; };
+std::vector<RtApplied> g_rt_applied;  // present thread only
+
+void rt_apply(reshade::api::effect_runtime* rt, RtApplied& a, const RtState& want) {
+    using namespace reshade::api;
+    const effect_technique ng = rt->find_technique("NGLighting.fx", "NGLighting");
+    const effect_technique mv = rt->find_technique("vort_Motion.fx", "vort_MotionEffects");
+    if (ng.handle == 0 || mv.handle == 0) {
+        // Not compiled yet (ReShade loads effects in the background at start) or not installed: look again soon.
+        g_rt_found = false;
+        a.retry_at = GetTickCount64() + 2000;
+        std::lock_guard<std::mutex> lock(g_rt_mutex);
+        g_rt_note = g_rt_installed ? "waiting for ReShade to load the effects" : "not installed";
+        return;
+    }
+    g_rt_found = true;
+    // Depth orientation: set per effect, then reload just these two (the handles are gone after that).
+    if (a.reversed != want.reversed || a.upside != want.upside) {
+        const char* rev = want.reversed ? "1" : "0";
+        const char* up = want.upside ? "1" : "0";
+        for (const char* fx : {"NGLighting.fx", "vort_Motion.fx"}) {
+            char cur[16] = {};
+            const bool has = rt->get_preprocessor_definition_for_effect(fx, "RESHADE_DEPTH_INPUT_IS_REVERSED", cur);
+            char cur2[16] = {};
+            const bool has2 = rt->get_preprocessor_definition_for_effect(fx, "RESHADE_DEPTH_INPUT_IS_UPSIDE_DOWN", cur2);
+            const bool same = (has ? !std::strcmp(cur, rev) : want.reversed == 1) && (has2 ? !std::strcmp(cur2, up) : want.upside == 0);
+            if (same) continue;
+            rt->set_preprocessor_definition_for_effect(fx, "RESHADE_DEPTH_INPUT_IS_REVERSED", rev);
+            rt->set_preprocessor_definition_for_effect(fx, "RESHADE_DEPTH_INPUT_IS_UPSIDE_DOWN", up);
+            rt->reload_effect_next_frame(fx);
+            a.retry_at = 1;  // the reload event will ask again
+        }
+        a.reversed = want.reversed;
+        a.upside = want.upside;
+        if (a.retry_at == 1) {
+            a.gen = -1;
+            std::lock_guard<std::mutex> lock(g_rt_mutex);
+            g_rt_note = "reloading the effects with the new depth setting";
+            return;
+        }
+    }
+    rt->set_technique_state(mv, want.enabled != 0);
+    rt->set_technique_state(ng, want.enabled != 0);
+    if (want.enabled) {
+        // Motion vectors have to be worked out before the lighting pass reads them.
+        std::vector<effect_technique> order;
+        rt->enumerate_techniques(nullptr, [&](effect_runtime*, effect_technique t) { order.push_back(t); });
+        size_t ing = order.size(), imv = order.size();
+        for (size_t i = 0; i < order.size(); ++i) {
+            if (order[i].handle == ng.handle) ing = i;
+            if (order[i].handle == mv.handle) imv = i;
+        }
+        if (ing < order.size() && imv < order.size() && imv > ing) {
+            order.erase(order.begin() + std::ptrdiff_t(imv));
+            order.insert(order.begin() + std::ptrdiff_t(ing), mv);
+            rt->reorder_techniques(order.size(), order.data());
+        }
+    }
+    if (const effect_uniform_variable u = rt->find_uniform_variable("NGLighting.fx", "GI"); u.handle) rt->set_uniform_value_int(u, want.mode);
+    if (const effect_uniform_variable u = rt->find_uniform_variable("NGLighting.fx", "UI_QUALITY_PRESET"); u.handle) rt->set_uniform_value_int(u, want.quality);
+    if (const effect_uniform_variable u = rt->find_uniform_variable("NGLighting.fx", "SatExp"); u.handle)
+        rt->set_uniform_value_float(u, 1.0f, float(want.strength));
+    if (const effect_uniform_variable u = rt->find_uniform_variable("NGLighting.fx", "depthfade"); u.handle) rt->set_uniform_value_float(u, float(want.depthfade));
+    if (const effect_uniform_variable u = rt->find_uniform_variable("NGLighting.fx", "debug"); u.handle) rt->set_uniform_value_uint(u, want.debug ? 1u : 0u);
+    g_rt_on = rt->get_technique_state(ng);
+    a.retry_at = 0;
+    std::lock_guard<std::mutex> lock(g_rt_mutex);
+    g_rt_note = want.enabled ? (g_rt_on ? "on" : "ReShade didn't turn it on") : "off";
+}
+
+void on_reshade_present(reshade::api::effect_runtime* rt) {
+    if (!rt) return;
+    RtState want;
+    long long gen;
+    {
+        std::unique_lock<std::mutex> lock(g_rt_mutex, std::try_to_lock);
+        if (!lock.owns_lock()) return;
+        want = g_rt;
+        gen = g_rt_gen;
+    }
+    RtApplied* a = nullptr;
+    for (RtApplied& x : g_rt_applied)
+        if (x.runtime == rt) a = &x;
+    if (!a) {
+        g_rt_applied.push_back({rt, -1, -1, -1, 0});  // -1: check the depth definitions once
+        a = &g_rt_applied.back();
+    }
+    const ULONGLONG now = GetTickCount64();
+    const bool retry = a->retry_at > 1 && now >= a->retry_at;
+    if (a->gen == gen && !retry) return;
+    if (a->retry_at > 1 && !retry) return;
+    if (!g_rt_installed && !want.enabled) { a->gen = gen; return; }  // nothing to look for
+    a->gen = gen;
+    rt_apply(rt, *a, want);
+}
+void on_reshade_reloaded_effects(reshade::api::effect_runtime* rt) {
+    for (RtApplied& x : g_rt_applied)
+        if (x.runtime == rt) { x.gen = -1; x.retry_at = 0; }
+}
+void on_destroy_effect_runtime(reshade::api::effect_runtime* rt) {
+    for (size_t i = 0; i < g_rt_applied.size(); ++i)
+        if (g_rt_applied[i].runtime == rt) { g_rt_applied.erase(g_rt_applied.begin() + std::ptrdiff_t(i)); break; }
+}
+
+// ------------------------------------------------------------------------------------------------
 // Requests from the in-game panel (settings/framewarp/fw_request.json, a flat JSON object)
 // ------------------------------------------------------------------------------------------------
 // {"seq": 12, "set": {"Enabled": true, "LatencyReduction": 0.35}}  - also accepts the values at the top level.
@@ -437,7 +614,10 @@ bool parse_request(const std::string& text, long long& seq, std::vector<Pending>
             i = size_t(stop - text.c_str());
         }
         if (key == "seq") seq = (long long)value;
-        else if (writable(key.c_str())) {
+        else if (const RtKey* k = rt_key(key.c_str())) {
+            value = value < k->lo ? k->lo : value > k->hi ? k->hi : value;
+            out.push_back({key, value});
+        } else if (writable(key.c_str())) {
             if (const Range* r = range_of(key.c_str())) value = value < r->lo ? r->lo : value > r->hi ? r->hi : value;
             out.push_back({key, value});
         }
@@ -468,13 +648,15 @@ void poll_request() {
     seen = true;
     std::lock_guard<std::mutex> lock(g_mutex);
     if (seq == g_applied_seq) return;
-    if (g_applied_seq < 0 && !values.empty()) {
-        // First look after the game started: a request left from an earlier session is not replayed.
+    if (g_applied_seq < 0 && !values.empty() && CompareFileTime(&fa.ftLastWriteTime, &g_started) < 0) {
+        // First look after the game started: a request left from an earlier session is not replayed. One written
+        // since the game started is a real change (the panel's first change on a fresh install) and is applied.
         g_applied_seq = seq;
         return;
     }
     g_applied_seq = seq;
     for (const Pending& p : values) {
+        if (rt_key(p.key.c_str())) { rt_set(p.key, p.value); continue; }
         save_to_ini(p.key.c_str(), p.value);
         g_pending.push_back(p);
     }
@@ -706,6 +888,22 @@ void write_status(double fps) {
         ini_at = GetTickCount64();
     }
 
+    {
+        static ULONGLONG rt_at = 0;
+        if (GetTickCount64() - rt_at >= 2000) { g_rt_installed = rt_files_present(); rt_at = GetTickCount64(); }
+        std::lock_guard<std::mutex> lock(g_rt_mutex);
+        const std::string note = g_rt_installed ? g_rt_note : std::string("not installed");
+        std::snprintf(line, sizeof(line),
+                      "\"rt\":{\"installed\":%s,\"found\":%s,\"on\":%s,\"enabled\":%s,\"mode\":%d,\"quality\":%d,\"strength\":%.3g,",
+                      g_rt_installed ? "true" : "false", g_rt_found ? "true" : "false", g_rt_on ? "true" : "false",
+                      g_rt.enabled ? "true" : "false", g_rt.mode, g_rt.quality, g_rt.strength);
+        s += line;
+        std::snprintf(line, sizeof(line), "\"depthFade\":%.3g,\"debug\":%s,\"depthReversed\":%s,\"depthUpsideDown\":%s,\"note\":\"%s\"},\n",
+                      g_rt.depthfade, g_rt.debug ? "true" : "false", g_rt.reversed ? "true" : "false", g_rt.upside ? "true" : "false",
+                      json_escape(note).c_str());
+        s += line;
+    }
+
     std::lock_guard<std::mutex> lock(g_mutex);
     block_alive();
     g_live_flag = g_block != nullptr;
@@ -811,14 +1009,20 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved) {
     switch (reason) {
         case DLL_PROCESS_ATTACH:
             g_module = module;
+            GetSystemTimeAsFileTime(&g_started);
             if (!reshade::register_addon(module)) return FALSE;
             g_layouts.push_back(make_layout("Reflex2Warp 0.5", kLayoutV05, std::size(kLayoutV05)));
             g_layouts.push_back(make_layout("Reflex2Warp 0.6", kLayoutNext, std::size(kLayoutNext)));
             find_folders();
+            rt_load();
+            g_rt_installed = rt_files_present();
             g_next_locate = GetTickCount64() + 1500;
             reshade::register_event<reshade::addon_event::present>(on_present);
             reshade::register_event<reshade::addon_event::destroy_swapchain>(on_destroy_swapchain);
             reshade::register_event<reshade::addon_event::destroy_device>(on_destroy_device);
+            reshade::register_event<reshade::addon_event::reshade_present>(on_reshade_present);
+            reshade::register_event<reshade::addon_event::reshade_reloaded_effects>(on_reshade_reloaded_effects);
+            reshade::register_event<reshade::addon_event::destroy_effect_runtime>(on_destroy_effect_runtime);
             // No thread here: it starts on the first present, outside the loader lock.
             log(reshade::log::level::info, "version %s, BeamNG user folder %s", kHubVersion, utf8(g_user).c_str());
             break;
@@ -826,6 +1030,9 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved) {
             if (reserved) break;  // the process is ending: threads are already gone
             // Never wait here. A running worker holds a reference to this DLL, so reaching this point means it has exited.
             g_running = false;
+            reshade::unregister_event<reshade::addon_event::destroy_effect_runtime>(on_destroy_effect_runtime);
+            reshade::unregister_event<reshade::addon_event::reshade_reloaded_effects>(on_reshade_reloaded_effects);
+            reshade::unregister_event<reshade::addon_event::reshade_present>(on_reshade_present);
             reshade::unregister_event<reshade::addon_event::destroy_device>(on_destroy_device);
             reshade::unregister_event<reshade::addon_event::destroy_swapchain>(on_destroy_swapchain);
             reshade::unregister_event<reshade::addon_event::present>(on_present);

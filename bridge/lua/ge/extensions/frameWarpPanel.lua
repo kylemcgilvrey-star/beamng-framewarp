@@ -9,7 +9,7 @@
 local M = {}
 
 local TAG = 'FrameWarp'
-local VERSION = '3.0.8'
+local VERSION = '3.0.9'
 local DIR = '/settings/framewarp/'
 local STATUS_FILE = DIR .. 'fw_status.json'
 local REQUEST_FILE = DIR .. 'fw_request.json'
@@ -84,6 +84,30 @@ local warp = {
 }
 local warpByKey = {}
 for _, o in ipairs(warp) do warpByKey[o.key] = o end
+
+-- Optional ray-traced lighting (added by the installer's "Add ray tracing"): NiceGuy Lighting, a screen-space ReShade
+-- effect, with Vortigern's motion vectors. The hub turns the two effects on and sets them; it reports them as hub.rt.
+local rtOpts = {
+  {key = 'RTEnabled', field = 'enabled', kind = 'bool', label = 'Ray-traced lighting', default = false,
+    help = 'Traces rays through what is on screen for bounce light and reflections. It can only see what is on screen.'},
+  {key = 'RTMode', field = 'mode', kind = 'choice', label = 'Mode', default = 1, parent = 'RTEnabled',
+    choices = {{1, 'Bounce light'}, {0, 'Reflections'}}},
+  {key = 'RTQuality', field = 'quality', kind = 'choice', label = 'Quality', default = 1, parent = 'RTEnabled',
+    choices = {{0, 'Low'}, {1, 'Medium'}, {2, 'High'}, {3, 'Very high'}, {4, 'Extreme'}},
+    help = 'Rays per pixel. Medium costs roughly 10 to 25% of the rendered frame rate; High and up cost a lot more.'},
+  {key = 'RTStrength', field = 'strength', kind = 'float', min = 0, max = 3, step = 0.1, fmt = '%.1f', label = 'Strength', default = 1.0,
+    parent = 'RTEnabled'},
+  {key = 'RTDepthFade', field = 'depthFade', kind = 'float', min = 0, max = 1, step = 0.05, pct = true, label = 'Fade with distance',
+    default = 0.8, parent = 'RTEnabled', help = 'Higher fades the effect on distant scenery, which hides problems with fog.'},
+  {key = 'RTDebug', field = 'debug', kind = 'bool', label = 'Show only the lighting', default = false, parent = 'RTEnabled',
+    help = 'A check view: the picture shows just what the effect adds. Turns itself off when the game restarts.'},
+  {key = 'RTDepthReversed', field = 'depthReversed', kind = 'bool', label = 'Depth fix: reversed depth', default = true,
+    help = 'Change this if the lighting sits on the wrong things or the sky goes dark. The effects reload for a moment.'},
+  {key = 'RTDepthUpsideDown', field = 'depthUpsideDown', kind = 'bool', label = 'Depth fix: upside down', default = false,
+    help = 'Turn on if the lighting looks mirrored top to bottom.'},
+}
+local rtByKey = {}
+for _, o in ipairs(rtOpts) do rtByKey[o.key] = o end
 
 local presets = {
   {id = 'smooth', name = 'Smoothest', desc = 'Calm camera, no extra latency cut',
@@ -351,8 +375,18 @@ local function sendRequest()
   jsonWriteFile(REQUEST_FILE, {seq = seq, set = set}, false)
 end
 
+local function rtValue(o)
+  local p = pending[o.key]
+  if p then return p.value end
+  local r = hub and hub.rt
+  local v = r and r[o.field]
+  if v == nil then return o.default end
+  if o.kind == 'bool' then return v == true or v == 1 end
+  return tonumber(v) or o.default
+end
+
 local function setWarpValue(key, value)
-  local o = warpByKey[key]
+  local o = warpByKey[key] or rtByKey[key]
   if not o then return false end
   if o.kind == 'bool' then
     value = value == true or value == 1 or value == 'true'
@@ -376,8 +410,10 @@ end
 -- Drop pending values once the hub reports them (or after a while, so a stuck value never hides the real one).
 local function settlePending()
   local s = hub and hub.settings or {}
+  local r = hub and hub.rt or {}
   for k, p in pairs(pending) do
     local v = s[k]
+    if rtByKey[k] then v = r[rtByKey[k].field] end
     local same = (type(p.value) == 'boolean' and v == p.value) or
                  (type(p.value) == 'number' and tonumber(v) and math.abs(tonumber(v) - p.value) < 1e-4)
     if same or now() - p.at > 3 then pending[k] = nil end
@@ -535,11 +571,19 @@ local function state()
     },
     dlss = {installed = dlssInstalled(), selected = dlssSelected(), values = {}},
     warp = {values = {}},
+    rt = {
+      installed = fresh and hub.rt ~= nil and hub.rt.installed == true,
+      known = fresh and hub.rt ~= nil,        -- false with a hub older than 3.0.9
+      found = fresh and hub.rt ~= nil and hub.rt.found == true,
+      on = fresh and hub.rt ~= nil and hub.rt.on == true,
+      note = hub and hub.rt and hub.rt.note or nil,
+      values = {},
+    },
     native = native and {
       renderFps = tonumber(native.renderFps), outputFps = tonumber(native.outputFps),
       multiplier = tonumber(native.activeMultiplier), nrActive = native.nrActive == true,
     } or nil,
-    options = {dlss = dlss, warp = warp, presets = presets, corners = CORNERS, overlayStyles = STYLES,
+    options = {dlss = dlss, warp = warp, rt = rtOpts, presets = presets, corners = CORNERS, overlayStyles = STYLES,
       lod = lod and lod.options() or {}, lodPresets = lod and lod.presets() or {}},
     prefs = {overlay = prefs.overlay, corner = prefs.corner, overlayStyle = prefs.overlayStyle, matchCap = prefs.matchCap, splitPause = prefs.splitPause},
     cap = capInfo,
@@ -553,6 +597,7 @@ local function state()
   }
   for _, o in ipairs(dlss) do st.dlss.values[o.key] = dlssValue(o) end
   for _, o in ipairs(warp) do st.warp.values[o.key] = warpValue(o) end
+  for _, o in ipairs(rtOpts) do st.rt.values[o.key] = rtValue(o) end
   st.perf = perf(st)
   return st
 end
@@ -622,6 +667,19 @@ end
 
 function M.setWarp(key, value)
   if not setWarpValue(key, value) then log('W', TAG, 'Ignored Frame Warp value for ' .. tostring(key)) end
+  push()
+end
+
+function M.setRt(key, value)
+  if not rtByKey[key] or not setWarpValue(key, value) then log('W', TAG, 'Ignored ray tracing value for ' .. tostring(key)) end
+  push()
+end
+
+function M.resetRt()
+  for _, o in ipairs(rtOpts) do
+    if o.key ~= 'RTEnabled' then pending[o.key] = {value = o.default, at = now()} end
+  end
+  sendRequest()
   push()
 end
 
@@ -1144,6 +1202,20 @@ local GROUPS_WARP = {
   {title = 'Advanced', keys = {'PresentMode', 'PresentFpsCap', 'PresentQueuedFrames', 'MaxAngle', 'FrameGenerationSupport'}},
 }
 
+local GROUPS_RT = {
+  {title = 'Ray-traced lighting', keys = {'RTEnabled', 'RTMode', 'RTQuality', 'RTStrength', 'RTDepthFade'}, open = true},
+  {title = 'Depth fixes and check view', keys = {'RTDebug', 'RTDepthReversed', 'RTDepthUpsideDown'}},
+}
+
+local function rtStatusText(r)
+  if not r.known then return 'Needs the 3.0.9 installer', 'warn' end
+  if not r.installed then return 'Not installed', 'off' end
+  if r.on then return 'On', 'on' end
+  if r.values.RTEnabled and r.note and r.note ~= 'off' then return r.note, 'warn' end
+  return 'Off', 'off'
+end
+M._rtStatusText = rtStatusText
+
 local function drawGroups(groups, byKey, values, set, allowedFor)
   for _, g in ipairs(groups) do
     if ui.header(g.title .. '##' .. g.title, g.open) then
@@ -1240,6 +1312,23 @@ local function drawWarp(st)
     .. "with player 1's view. DLSS 5 and frame generation keep running.")
   ui.spacing()
   if ui.button('Reset Frame Warp to defaults') then M.resetWarp() end
+end
+
+local function drawRt(st)
+  local r = st.rt
+  local text, tone = rtStatusText(r)
+  statusPair('Ray tracing', text, tone, 110)
+  ui.dimWrapped('BeamNG has no ray tracing of its own. This is NiceGuy Lighting, a ReShade effect that traces rays '
+    .. 'through what is on screen, so reflections fade near the edges and off-screen objects cast no light.')
+  ui.spacing()
+  if not r.installed then
+    ui.dimWrapped('To add it, close the game, open the Frame Warp installer and click "Add ray tracing". It downloads '
+      .. 'about 4 MB and starts switched off.')
+    return
+  end
+  drawGroups(GROUPS_RT, rtByKey, r.values, M.setRt)
+  ui.separator()
+  if ui.button('Reset ray tracing settings##fwrtreset') then M.resetRt() end
 end
 
 local overlayPtr = nil
@@ -1418,6 +1507,7 @@ local function drawWindow()
         if im.BeginTabItem('DLSS 5') then drawDlss(st); im.EndTabItem() end
         if im.BeginTabItem('Frame Warp') then drawWarp(st); im.EndTabItem() end
         if im.BeginTabItem('LOD') then drawLod(st, true); im.EndTabItem() end
+        if im.BeginTabItem('Ray tracing') then drawRt(st); im.EndTabItem() end
         if im.BeginTabItem('Overlay and keys') then drawSetup(st); im.EndTabItem() end
         im.EndTabBar()
       end
@@ -1425,6 +1515,7 @@ local function drawWindow()
       ui.colored(GREEN, 'DLSS 5'); drawDlss(st); ui.separator()
       ui.colored(GREEN, 'Frame Warp'); drawWarp(st); ui.separator()
       ui.colored(GREEN, 'LOD'); drawLod(st, true); ui.separator()
+      ui.colored(GREEN, 'Ray tracing'); drawRt(st); ui.separator()
       ui.colored(GREEN, 'Overlay and keys'); drawSetup(st)
     end
   end)

@@ -454,6 +454,20 @@ public class Installer
 			await InstallRuntime(bin64, temp, manifest, ct);
 			V3.PlaceRuntimeNextToDlss(bin64, manifest, ui.Log);
 			manifest.Save(bin64);
+			if (RayTracing.Installed(bin64))
+			{
+				// Ray tracing was added earlier: keep it, and fetch any file that's missing or changed.
+				if (!RayTracing.Current(bin64))
+				{
+					ui.Step(88, "Updating ray tracing…");
+					await RayTracing.InstallAsync(bin64, temp, manifest, Download, delegate(int p, string t) { ui.Step(88, t); }, ui.Log);
+					manifest.Save(bin64);
+				}
+				else
+				{
+					RayTracing.EnsureSearchPaths(bin64, ui.Log);
+				}
+			}
 			ui.Step(92, "Setting up BeamNG…");
 			ConfigureGame(bin64);
 			ui.Step(100, "Done");
@@ -862,6 +876,46 @@ public class Installer
 		}
 	}
 
+	public async Task AddRayTracingAsync(string bin64)
+	{
+		if (GameRunning())
+		{
+			throw new Exception("Close BeamNG.drive first, then try again.");
+		}
+		CheckWritable(bin64);
+		Manifest manifest = Manifest.Load(bin64);
+		string temp = Path.Combine(Path.GetTempPath(), "BeamNG-FrameWarp-" + Guid.NewGuid().ToString("N").Substring(0, 8));
+		Directory.CreateDirectory(temp);
+		try
+		{
+			await RayTracing.InstallAsync(bin64, temp, manifest, Download, ui.Step, ui.Log);
+			ui.Step(100, "Ray tracing added - it's off until you turn it on with F3 > Ray tracing");
+		}
+		finally
+		{
+			manifest.Save(bin64);
+			try
+			{
+				Directory.Delete(temp, recursive: true);
+			}
+			catch
+			{
+			}
+		}
+	}
+
+	public void RemoveRayTracing(string bin64)
+	{
+		if (GameRunning())
+		{
+			throw new Exception("Close BeamNG.drive first, then try again.");
+		}
+		Manifest manifest = Manifest.Load(bin64);
+		RayTracing.Remove(bin64, manifest, ui.Log);
+		manifest.Save(bin64);
+		ui.Step(-1, "Ray tracing removed. Everything else is as it was.");
+	}
+
 	public void Uninstall(string bin64)
 	{
 		if (GameRunning())
@@ -925,6 +979,7 @@ public class Installer
 				ui.Log("Restored your previous " + item3);
 			}
 		}
+		RayTracing.TidyFolders(bin64);
 		V3.TidyAfterUninstall(bin64, manifest.Has("file:ReShade.ini"), ui.Log);
 		string path4 = Path.Combine(bin64, "FrameWarpInstaller.manifest.txt");
 		if (File.Exists(path4))
@@ -934,7 +989,7 @@ public class Installer
 		ui.Log("Frame Warp removed. Your other mods and game settings were left as they are.");
 	}
 
-	private static async Task Download(string url, string dest)
+	internal static async Task Download(string url, string dest)
 	{
 		Exception last = null;
 		for (int attempt = 0; attempt < 3; attempt++)

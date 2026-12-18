@@ -19,9 +19,9 @@
     .fwp .fps strong { color: #fff; font-size: 16px; font-weight: 600; margin-right: 3px; }
     .fwp .x { margin-left: 10px; cursor: pointer; color: #8b9098; font-size: 18px; line-height: 1; padding: 0 2px; }
     .fwp .x:hover { color: #fff; }
-    .fwp .tabs { display: flex; border-bottom: 1px solid #23262a; }
-    .fwp .tab { flex: 1; text-align: center; padding: 9px 0 8px; cursor: pointer; color: #9aa0a8; font-size: 11px; font-weight: 600;
-      letter-spacing: .12em; text-transform: uppercase; border-bottom: 2px solid transparent; }
+    .fwp .tabs { display: flex; flex-wrap: wrap; border-bottom: 1px solid #23262a; }
+    .fwp .tab { flex: 1 1 auto; text-align: center; padding: 9px 8px 8px; cursor: pointer; color: #9aa0a8; font-size: 10.5px; white-space: nowrap; font-weight: 600;
+      letter-spacing: .08em; text-transform: uppercase; border-bottom: 2px solid transparent; }
     .fwp .tab:hover { color: #e8e8e8; }
     .fwp .tab.sel { color: #fff; border-bottom-color: #76b900; }
     .fwp .body { flex: 1; overflow-y: auto; padding: 12px 14px 14px; }
@@ -44,6 +44,7 @@
     .fwp .val { color: #76b900; font-variant-numeric: tabular-nums; font-weight: 600; }
     .fwp .help { color: #7f858d; font-size: 11px; margin-top: 4px; line-height: 1.35; }
     .fwp .help.warn { color: #ffb347; }
+    .fwp .val.warn { color: #ffb347; } .fwp .val.dimv { color: #8b9098; }
     .fwp .name.dim { color: #6b7078; }
     .fwp .switch { width: 38px; height: 20px; border-radius: 10px; background: #3a3e44; position: relative; cursor: pointer; flex: none;
       transition: background .15s; }
@@ -128,6 +129,7 @@
       <div class="tab" ng-class="{sel: tab=='dlss'}" ng-click="tab='dlss'">DLSS 5</div>
       <div class="tab" ng-class="{sel: tab=='warp'}" ng-click="tab='warp'">Frame Warp</div>
       <div class="tab" ng-class="{sel: tab=='lod'}" ng-click="tab='lod'">LOD</div>
+      <div class="tab" ng-class="{sel: tab=='rt'}" ng-click="tab='rt'">Ray tracing</div>
       <div class="tab" ng-class="{sel: tab=='guide'}" ng-click="tab='guide'">Overlay and keys</div>
     </div>
 
@@ -220,6 +222,35 @@
           <div class="help">Frame Warp turns the whole screen with one camera, so in split screen it would turn every player with player 1's view. DLSS 5 and frame generation keep running.</div>
         </div>
         <div class="btn" ng-click="resetWarp()">Reset Frame Warp to defaults</div>
+      </div>
+
+      <!-- Ray tracing -->
+      <div ng-if="tab=='rt'">
+        <div class="row">
+          <div class="line"><span class="name">Ray tracing</span><span class="val" ng-class="{warn: rtStatus().tone=='warn', dimv: rtStatus().tone=='off'}">{{rtStatus().text}}</span></div>
+          <div class="help">BeamNG has no ray tracing of its own. This is NiceGuy Lighting, a ReShade effect that traces rays through what is on screen, so reflections fade near the edges and off-screen objects cast no light.</div>
+        </div>
+        <div class="note dim" ng-if="!st.rt.installed">To add it, close the game, open the Frame Warp installer and click "Add ray tracing". It downloads about 4 MB and starts switched off.</div>
+        <div ng-if="st.rt.installed">
+          <div class="row" ng-repeat="o in st.options.rt track by o.key" ng-if="visible('rt', o)">
+            <div ng-if="o.kind=='bool'" class="line">
+              <span class="name">{{o.label}}</span>
+              <span class="switch" ng-class="{on: value('rt', o.key)}" ng-click="set('rt', o.key, !value('rt', o.key))"></span>
+            </div>
+            <div ng-if="o.kind=='choice'">
+              <div class="name">{{o.label}}</div>
+              <div class="seg">
+                <span ng-repeat="c in o.choices track by $index" ng-class="{sel: value('rt', o.key)===c[0]}" ng-click="set('rt', o.key, c[0])">{{c[1]}}</span>
+              </div>
+            </div>
+            <div ng-if="o.kind=='float' || o.kind=='int'">
+              <div class="line"><span class="name">{{o.label}}</span><span class="val">{{format(o, value('rt', o.key))}}</span></div>
+              <input type="range" fwp-range="o" fwp-group="'rt'">
+            </div>
+            <div class="help" ng-if="o.help">{{o.help}}</div>
+          </div>
+          <div class="btn" ng-click="resetRt()">Reset ray tracing settings</div>
+        </div>
       </div>
 
       <!-- LOD -->

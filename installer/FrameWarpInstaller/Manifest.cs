@@ -22,6 +22,11 @@ public class Manifest
 		}
 	}
 
+	public void Remove(string item)
+	{
+		Items.RemoveAll((string i) => string.Equals(i, item, StringComparison.OrdinalIgnoreCase));
+	}
+
 	public static Manifest Load(string bin64)
 	{
 		Manifest manifest = new Manifest();

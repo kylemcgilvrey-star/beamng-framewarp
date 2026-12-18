@@ -41,6 +41,10 @@ internal class MainForm : Form, IInstallUi
 
 	private readonly LinkButton dlssLink;
 
+	private readonly LinkButton rtLink;
+
+	private readonly LinkButton rtRemoveLink;
+
 	private readonly LinkButton shareLink;
 
 	private readonly LinkButton uninstallLink;
@@ -102,6 +106,10 @@ internal class MainForm : Form, IInstallUi
 		LinkButton linkButton3 = new LinkButton();
 		((Control)linkButton3).Text = "Add DLSS 5";
 		dlssLink = linkButton3;
+		rtLink = new LinkButton();
+		((Control)rtLink).Text = "Add ray tracing";
+		rtRemoveLink = new LinkButton();
+		((Control)rtRemoveLink).Text = "Remove ray tracing";
 		LinkButton linkButton4 = new LinkButton();
 		((Control)linkButton4).Text = "Save DLSS 5 for another PC";
 		shareLink = linkButton4;
@@ -161,7 +169,7 @@ internal class MainForm : Form, IInstallUi
 		fBig = new Font("Segoe UI Semibold", 13f);
 		((Control)installBtn).Font = fButton;
 		((Control)cancelBtn).Font = fBody;
-		Label[] array = (Label[])(object)new Label[7] { folderLink, finalsLink, dlssLink, shareLink, uninstallLink, detailsLink, updateLink };
+		Label[] array = (Label[])(object)new Label[9] { folderLink, finalsLink, dlssLink, rtLink, rtRemoveLink, shareLink, uninstallLink, detailsLink, updateLink };
 		for (int i = 0; i < array.Length; i++)
 		{
 			((Control)array[i]).Font = fSmall;
@@ -172,8 +180,10 @@ internal class MainForm : Form, IInstallUi
 		((Form)this).ClientSize = new Size(S(680f), S(630f));
 		((Control)card).BackColor = Theme.Bg;
 		((Control)card).Paint += new PaintEventHandler(PaintCard);
-		((Control)this).Controls.AddRange((Control[])(object)new Control[11]
+		((Control)this).Controls.AddRange((Control[])(object)new Control[13]
 		{
+			(Control)rtLink,
+			(Control)rtRemoveLink,
 			(Control)updateLink,
 			(Control)card,
 			installBtn,
@@ -221,6 +231,14 @@ internal class MainForm : Form, IInstallUi
 		((Control)shareLink).Click += async delegate
 		{
 			await ShareDlss5();
+		};
+		((Control)rtLink).Click += async delegate
+		{
+			await AddRayTracing();
+		};
+		((Control)rtRemoveLink).Click += delegate
+		{
+			RemoveRayTracing();
 		};
 		((Control)detailsLink).Click += delegate
 		{
@@ -294,7 +312,7 @@ internal class MainForm : Form, IInstallUi
 		}
 		int y = ((Form)this).ClientSize.Height - S(30f);
 		int x = S(28f);
-		Label[] array = (Label[])(object)new Label[5] { folderLink, finalsLink, dlssLink, shareLink, uninstallLink };
+		Label[] array = (Label[])(object)new Label[7] { folderLink, finalsLink, dlssLink, rtLink, shareLink, rtRemoveLink, uninstallLink };
 		foreach (Label val in array)
 		{
 			if (((Control)val).Visible)
@@ -644,6 +662,9 @@ internal class MainForm : Form, IInstallUi
 		bool flag3 = Extras.Dlss5Installed(bin64);
 		((Control)dlssLink).Visible = bin64 != null && !flag3 && Extras.DisabledLoader(bin64) == null && Extras.IsRtx50(Installer.Gpu);
 		((Control)shareLink).Visible = flag3;
+		bool rtIn = RayTracing.Installed(bin64);
+		((Control)rtLink).Visible = bin64 != null && flag2 && !rtIn;
+		((Control)rtRemoveLink).Visible = rtIn;
 		((Control)finalsLink).Visible = !flag2;
 		statusText = (flag ? "Fix the red items above, then reopen this app or change the game folder." : (flag2 ? "Frame Warp is already installed - Reinstall updates every part." : "Takes about a minute. You'll scan one QR code with the Steam app."));
 		Layout_();
@@ -865,6 +886,70 @@ internal class MainForm : Form, IInstallUi
 		}
 	}
 
+	private async Task AddRayTracing()
+	{
+		if (busy || bin64 == null)
+		{
+			return;
+		}
+		ConfirmDialog confirmDialog = new ConfirmDialog("Add ray tracing (optional)", "BeamNG has no ray tracing of its own. This adds NiceGuy Lighting, a free ReShade effect that traces rays through what's on screen for bounce light and reflections, steadied by Vortigern's motion vectors.\n\nIt starts off: turn it on in game with F3 > Ray tracing. Expect 10 to 25% fewer rendered frames. About 4 MB from GitHub. Experimental.", scale, "Add it", "About the shaders", delegate
+		{
+			try
+			{
+				Process.Start("https://github.com/mj-ehsan/NiceGuy-Shaders");
+			}
+			catch
+			{
+			}
+		});
+		try
+		{
+			if ((int)((Form)confirmDialog).ShowDialog((IWin32Window)(object)this) != 1)
+			{
+				return;
+			}
+		}
+		finally
+		{
+			((IDisposable)confirmDialog)?.Dispose();
+		}
+		SetBusy(b: true);
+		try
+		{
+			await new Installer(this).AddRayTracingAsync(bin64);
+			Log("Ray tracing added.");
+			MessageBox.Show((IWin32Window)(object)this, "Ray tracing is installed and switched off.\n\nIn BeamNG press F3, open Ray tracing and turn it on. If the lighting looks wrong (dark sky, light on the wrong side), try the depth fixes on that tab.", ((Control)this).Text, (MessageBoxButtons)0, (MessageBoxIcon)64);
+		}
+		catch (Exception ex)
+		{
+			Log("Error: " + ex.Message);
+			Step(-1, "Ray tracing wasn't added - see the message.");
+			MessageBox.Show((IWin32Window)(object)this, ex.Message, ((Control)this).Text, (MessageBoxButtons)0, (MessageBoxIcon)48);
+		}
+		finally
+		{
+			SetBusy(b: false);
+		}
+	}
+
+	private void RemoveRayTracing()
+	{
+		if (busy || bin64 == null)
+		{
+			return;
+		}
+		try
+		{
+			new Installer(this).RemoveRayTracing(bin64);
+		}
+		catch (Exception ex)
+		{
+			Log("Error: " + ex.Message);
+			MessageBox.Show((IWin32Window)(object)this, ex.Message, ((Control)this).Text, (MessageBoxButtons)0, (MessageBoxIcon)48);
+		}
+		RefreshChecks();
+	}
+
 	private async Task ShareDlss5()
 	{
 		if (busy || bin64 == null)
@@ -923,6 +1008,8 @@ internal class MainForm : Form, IInstallUi
 		LinkButton linkButton = folderLink;
 		LinkButton linkButton2 = uninstallLink;
 		LinkButton linkButton3 = dlssLink;
+		((Control)rtLink).Enabled = !b;
+		((Control)rtRemoveLink).Enabled = !b;
 		bool flag2 = (((Control)shareLink).Enabled = !b);
 		bool flag4 = (((Control)linkButton3).Enabled = flag2);
 		bool enabled = (((Control)linkButton2).Enabled = flag4);

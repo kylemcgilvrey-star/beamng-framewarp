@@ -85,7 +85,7 @@ angular.module('beamng.apps')
       };
       scope.preview = function (key, v) { scope.edit[key] = {v: Number(v), until: Date.now() + 60000}; };
       function send(group, key, v) {
-        var fn = group === 'dlss' ? 'setDlss(' : group === 'lod' ? 'lodSet(' : 'setWarp(';
+        var fn = group === 'dlss' ? 'setDlss(' : group === 'lod' ? 'lodSet(' : group === 'rt' ? 'setRt(' : 'setWarp(';
         lua(fn + luaString(key) + ',' + luaValue(v) + ')');
       }
 
@@ -128,6 +128,15 @@ angular.module('beamng.apps')
       scope.preset = function (id) { lua('applyPreset(' + luaString(id) + ')'); };
       scope.resetDlss = function () { lua('resetDlss()'); };
       scope.resetWarp = function () { lua('resetWarp()'); };
+      scope.resetRt = function () { lua('resetRt()'); };
+      scope.rtStatus = function () {
+        var r = scope.st && scope.st.rt;
+        if (!r || !r.known) return {text: 'Needs the 3.0.9 installer', tone: 'warn'};
+        if (!r.installed) return {text: 'Not installed', tone: 'off'};
+        if (r.on) return {text: 'On', tone: 'on'};
+        if (r.values.RTEnabled && r.note && r.note !== 'off') return {text: r.note, tone: 'warn'};
+        return {text: 'Off', tone: 'off'};
+      };
       scope.setOverlay = function (v) { lua('setOverlay(' + (v ? 'true' : 'false') + ')'); };
       scope.setOverlayStyle = function (v) { lua('setOverlayStyle(' + luaString(v) + ')'); };
       scope.cleanUpEdges = function () { lua('cleanUpEdges()'); };

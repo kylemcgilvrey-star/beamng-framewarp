@@ -23,6 +23,18 @@ Turning frame generation on or off is saved and applied the next time BeamNG sta
 
 With frame generation on, **Match frame rate to my display** (DLSS 5 tab, on by default) caps BeamNG's rendered frame rate just under refresh rate ÷ multiplier, so the GPU doesn't make pictures the screen can't show. Your own frame limit comes back when frame generation is off. The overlay shows video memory use, and if it stays near full the LOD menu goes back to the game's own values.
 
+### Ray tracing (optional)
+
+BeamNG has no ray tracing of its own, and real hardware ray tracing (DXR) can't be added from outside the game. What this adds is screen-space ray tracing: [NiceGuy Lighting](https://github.com/mj-ehsan/NiceGuy-Shaders), a ReShade effect that traces rays through the depth and colour of what's on screen for bounce light or reflections, steadied over time with [Vortigern's motion vectors](https://github.com/vortigern11/vort_Shaders). It can only bounce light from things you can see, so light from behind the camera or off screen is missing, and it can sometimes light the HUD.
+
+It isn't installed by default. After installing, click **Add ray tracing** in the installer. It downloads about 4 MB from GitHub at fixed versions, checks every file against a known hash before anything is copied, and puts them in `Bin64\reshade-shaders\Shaders\FrameWarpRT` and `Textures\FrameWarpRT`. **Remove ray tracing** takes them out again, and Uninstall removes them too.
+
+It starts off. Turn it on in game with F3 > Ray tracing. You can pick bounce light or reflections, the quality preset, strength and depth fade, live. The settings are kept in `settings\framewarp\fw_raytracing.ini`.
+
+Cost: expect roughly 10 to 25% fewer rendered frames at Medium on an RTX 5060 Ti or 5070, more at High and above. Frame generation then multiplies the lower rendered rate, so the picture on screen drops by a similar share.
+
+If the lighting looks wrong (dark everywhere, or shapes upside down), the Depth fixes group has **Reversed depth** and **Upside-down depth** switches, and **Show only the lighting** shows just what the effect adds. This hasn't been tested in BeamNG yet, including with DLSS 5 frame generation and Frame Warp at the same time.
+
 ### LOD menu
 
 Ctrl+F3 (or the LOD tab) changes object detail, small-object culling, terrain detail, terrain texture distance, grass density and draw distance, as multiples of BeamNG's own values. Each value is read back from the game after it's set, and the menu shows what the game holds now. A setting that this BeamNG version doesn't have is shown greyed out instead of a slider that does nothing, and a value the game refuses is shown in orange. Grass density changes the map's own grass objects, the way the World Editor does, so the grass is rebuilt when you let go of the slider and the game can pause for a moment.
@@ -104,3 +116,6 @@ None are included here or in the installer.
 - ZipNativeDLSS by Zip — [Ko-fi](https://ko-fi.com/zipkiev), [Patreon](https://www.patreon.com/c/ZipKiev)
 - [ReShade](https://reshade.me) by crosire
 - [DepotDownloader](https://github.com/SteamRE/DepotDownloader) by SteamRE
+- [NiceGuy Shaders](https://github.com/mj-ehsan/NiceGuy-Shaders) by Ehsan (mj-ehsan) (CC0), optional ray tracing
+- [vort_Shaders](https://github.com/vortigern11/vort_Shaders) by Vortigern (MIT), motion vectors for the optional ray tracing
+- [reshade-shaders](https://github.com/crosire/reshade-shaders) `ReShade.fxh` and `ReShadeUI.fxh` by crosire (CC0)
