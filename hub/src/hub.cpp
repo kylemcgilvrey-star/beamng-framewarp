@@ -32,7 +32,7 @@ extern "C" __declspec(dllexport) const char* DESCRIPTION =
 
 namespace {
 
-constexpr const char* kHubVersion = "3.0.1";
+constexpr const char* kHubVersion = "3.0.3";
 
 // ------------------------------------------------------------------------------------------------
 // Reflex2Warp settings layouts
@@ -132,6 +132,8 @@ std::wstring g_user;         // BeamNG user folder (…\current)
 std::wstring g_fwdir;        // g_user\settings\framewarp
 int g_panel_key = VK_F3;
 bool g_panel_shift = false, g_panel_ctrl = false;
+int g_lod_key = VK_F3;             // LOD menu: Ctrl+F3 unless FrameWarpHub.ini says otherwise
+bool g_lod_shift = false, g_lod_ctrl = true;
 bool g_rtx50 = false;          // from the installer: DLSS Multi Frame Generation (3x and up) needs an RTX 50
 
 std::wstring module_folder(HMODULE m) {
@@ -227,6 +229,11 @@ void find_folders() {
     g_panel_shift = _wtoi(ini_get(ini, L"FrameWarpHub", L"PanelShift", L"0").c_str()) != 0;
     g_panel_ctrl = _wtoi(ini_get(ini, L"FrameWarpHub", L"PanelCtrl", L"0").c_str()) != 0;
     g_rtx50 = _wtoi(ini_get(ini, L"FrameWarpHub", L"Rtx50", L"0").c_str()) != 0;
+    // LOD menu key: "LodKey=114" with "LodCtrl=1" (Ctrl+F3) by default.
+    g_lod_key = _wtoi(ini_get(ini, L"FrameWarpHub", L"LodKey", L"114").c_str());
+    if (g_lod_key <= 0 || g_lod_key > 254) g_lod_key = VK_F3;
+    g_lod_shift = _wtoi(ini_get(ini, L"FrameWarpHub", L"LodShift", L"0").c_str()) != 0;
+    g_lod_ctrl = _wtoi(ini_get(ini, L"FrameWarpHub", L"LodCtrl", L"1").c_str()) != 0;
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -475,6 +482,8 @@ bool block_alive() {
 // ------------------------------------------------------------------------------------------------
 std::atomic<long long> g_presents{0};
 std::atomic<long long> g_panel_seq{0};
+std::atomic<long long> g_lod_seq{0};
+bool g_lod_down = false;
 std::atomic<bool> g_status_now{false};
 std::atomic<bool> g_running{false};
 std::mutex g_thread_mutex;
@@ -502,6 +511,12 @@ void on_present(reshade::api::command_queue*, reshade::api::swapchain*, const re
         g_status_now = true;
     }
     g_key_down = key;
+    const bool lod = down(g_lod_key) && down(VK_SHIFT) == g_lod_shift && down(VK_CONTROL) == g_lod_ctrl && !down(VK_MENU);
+    if (lod && !g_lod_down && game_in_foreground()) {
+        g_lod_seq.fetch_add(1);
+        g_status_now = true;
+    }
+    g_lod_down = lod;
 
     std::lock_guard<std::mutex> lock(g_mutex);
     block_alive();
@@ -530,6 +545,14 @@ void on_present(reshade::api::command_queue*, reshade::api::swapchain*, const re
 // ------------------------------------------------------------------------------------------------
 bool loaded(const wchar_t* dll) { return GetModuleHandleW(dll) != nullptr; }
 
+// The folder NGX loads DLSS from (Frame Warp's nvngx_latewarp.dll has to sit there), with a trailing backslash, or empty.
+std::wstring dlss_folder() {
+    HMODULE m = GetModuleHandleW(L"nvngx_dlss.dll");
+    if (!m) m = GetModuleHandleW(L"nvngx_dlssd.dll");
+    if (!m) return L"";
+    return module_folder(m);
+}
+
 void write_status(double fps) {
     std::string s;
     s.reserve(4096);
@@ -549,6 +572,14 @@ void write_status(double fps) {
                   (loaded(L"nvngx_dlss.dll") || loaded(L"nvngx_dlssnr.dll")) ? "true" : "false",
                   loaded(L"sl.interposer.dll") ? "true" : "false");
     s += line;
+    {
+        const std::wstring df = dlss_folder();
+        std::snprintf(line, sizeof(line), "\"dlssFolderKnown\":%s,\n\"latewarpNextToDlss\":%s,\n\"dlssInBin64\":%s,\n\"lodSeq\":%lld,\n\"lodKey\":%d,\n\"lodCtrl\":%s,\n\"lodShift\":%s,\n",
+                      df.empty() ? "false" : "true", (!df.empty() && exists(df + L"nvngx_latewarp.dll")) ? "true" : "false",
+                      (!df.empty() && _wcsicmp(df.c_str(), g_bin64.c_str()) == 0) ? "true" : "false", g_lod_seq.load(), g_lod_key,
+                      g_lod_ctrl ? "true" : "false", g_lod_shift ? "true" : "false");
+        s += line;
+    }
 
     std::lock_guard<std::mutex> lock(g_mutex);
     block_alive();

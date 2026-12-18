@@ -85,7 +85,8 @@ angular.module('beamng.apps')
       };
       scope.preview = function (key, v) { scope.edit[key] = {v: Number(v), until: Date.now() + 60000}; };
       function send(group, key, v) {
-        lua((group === 'dlss' ? 'setDlss(' : 'setWarp(') + luaString(key) + ',' + luaValue(v) + ')');
+        var fn = group === 'dlss' ? 'setDlss(' : group === 'lod' ? 'lodSet(' : 'setWarp(';
+        lua(fn + luaString(key) + ',' + luaValue(v) + ')');
       }
 
       scope.visible = function (group, o) {
@@ -110,6 +111,7 @@ angular.module('beamng.apps')
       }
       scope.format = function (o, v) {
         if (v === null || v === undefined) return '';
+        if (o.offAt !== undefined && Number(v) === o.offAt) return 'Off';
         if (o.zeroText && Number(v) === 0) return o.zeroText;
         if (o.pct) {
           var t = Math.round(Number(v) * 100) + '%';
@@ -128,6 +130,11 @@ angular.module('beamng.apps')
       scope.resetWarp = function () { lua('resetWarp()'); };
       scope.setOverlay = function (v) { lua('setOverlay(' + (v ? 'true' : 'false') + ')'); };
       scope.setCorner = function (c) { lua('setOverlayCorner(' + luaString(c) + ')'); };
+      scope.lodEnable = function (v) { lua('lodEnable(' + (v ? 'true' : 'false') + ')'); };
+      scope.lodPreset = function (id) { lua('lodPreset(' + luaString(id) + ')'); };
+      scope.lodWindow = function () { lua('setLodOpen(true)'); };
+      scope.lodGroups = ['Objects', 'Terrain', 'Vegetation', 'View'];
+      scope.inGroup = function (o, g) { return o.group === g; };
 
       // ---- status -------------------------------------------------------------------------------------------
       scope.perf = function () { return (scope.st && scope.st.perf) || {}; };
@@ -136,9 +143,7 @@ angular.module('beamng.apps')
         var h = scope.st && scope.st.hub;
         if (!h) return 'Starting...';
         if (!h.running) return 'The Frame Warp add-on is not running. Run the installer again.';
-        if (!h.reflex2warp) return 'Reflex2Warp is not loaded. Run the installer again.';
-        if (!h.runtime) return "NVIDIA's Frame Warp file is missing. Run the installer again.";
-        return null;
+        return scope.perf().warpHint || null;
       };
       scope.warpOn = function () { return scope.perf().warpOn === true; };
     }

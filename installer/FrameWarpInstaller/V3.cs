@@ -10,7 +10,7 @@ namespace FrameWarpInstaller;
 // What changed in 3.0: the in-game panel (F3), keys that don't clash with BeamNG, and a pinned Reflex2Warp release.
 internal static class V3
 {
-	public const string AppVersion = "3.0.2";
+	public const string AppVersion = "3.0.3";
 
 	// The Reflex2Warp release the in-game panel's live settings are tested against.
 	public const string Reflex2WarpTag = "v0.5.0";
@@ -33,7 +33,50 @@ internal static class V3
 			"PanelKey=" + PanelKey + "\r\n" +
 			"PanelShift=0\r\n" +
 			"PanelCtrl=0\r\n" +
+			"LodKey=" + PanelKey + "\r\n" +
+			"LodShift=0\r\n" +
+			"LodCtrl=1\r\n" +
 			"Rtx50=" + (rtx50 ? 1 : 0) + "\r\n";
+	}
+
+	// NGX only looks for nvngx_latewarp.dll in the folder the game's DLSS loads from. With DLSS 5 (ZipNativeDLSS) that
+	// is Bin64\BeamNGNative\streamline, not Bin64, so 3.0.2 and older left Frame Warp "not loaded" there.
+	// Puts a copy of Bin64's nvngx_latewarp.dll next to every nvngx_dlss.dll / nvngx_dlssd.dll under Bin64.
+	public static void PlaceRuntimeNextToDlss(string bin64, Manifest manifest, Action<string> log)
+	{
+		string source = Path.Combine(bin64, "nvngx_latewarp.dll");
+		if (!File.Exists(source)) return;
+		long size = new FileInfo(source).Length;
+		var folders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+		foreach (string name in new[] { "nvngx_dlss.dll", "nvngx_dlssd.dll" })
+		{
+			IEnumerable<string> found;
+			try { found = Directory.EnumerateFiles(bin64, name, SearchOption.AllDirectories); }
+			catch (Exception ex) { log("Couldn't look for DLSS folders (" + ex.Message + ")"); return; }
+			foreach (string f in found)
+			{
+				string dir = Path.GetDirectoryName(f) ?? "";
+				if (dir.IndexOf("_dlss5mod_disabled", StringComparison.OrdinalIgnoreCase) >= 0) continue;
+				if (string.Equals(dir.TrimEnd('\\'), bin64.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase)) continue;
+				folders.Add(dir);
+			}
+		}
+		foreach (string dir in folders)
+		{
+			string target = Path.Combine(dir, "nvngx_latewarp.dll");
+			string rel = target.Substring(bin64.TrimEnd('\\').Length + 1);
+			if (File.Exists(target) && new FileInfo(target).Length == size) { log("Frame Warp runtime already next to DLSS in " + rel); continue; }
+			try
+			{
+				File.Copy(source, target, overwrite: true);
+				manifest.Add("file:" + rel);
+				log("Frame Warp runtime placed next to DLSS (" + rel + ")");
+			}
+			catch (Exception ex)
+			{
+				log("Couldn't copy the Frame Warp runtime to " + rel + " (" + ex.Message + ")");
+			}
+		}
 	}
 
 	// Reflex2Warp.ini: carry over settings that older versions kept in ReShade.ini, and move the on/off key off F8.

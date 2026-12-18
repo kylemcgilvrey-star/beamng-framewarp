@@ -9,13 +9,20 @@
 local M = {}
 
 local TAG = 'FrameWarp'
-local VERSION = '3.0.2'
+local VERSION = '3.0.3'
 local DIR = '/settings/framewarp/'
 local STATUS_FILE = DIR .. 'fw_status.json'
 local REQUEST_FILE = DIR .. 'fw_request.json'
 local OLD_REQUEST_FILE = DIR .. 'dlss_request.json' -- written by the 2.x hub's ReShade panel
 local NATIVE_STATUS_FILE = '/settings/beamngNative/status.json'
 local PREFS_FILE = DIR .. 'panel.json'          -- the panel's own choices: overlay on/off and corner
+
+-- LOD and detail values (frameWarpLod.lua next to this file); the panel draws its menu.
+local lod = nil
+do
+  local ok, m = pcall(require, 'ge/extensions/frameWarpLod')
+  if ok and type(m) == 'table' then lod = m else log('W', 'FrameWarp', 'LOD settings unavailable: ' .. tostring(m)) end
+end
 
 -- ---------------------------------------------------------------------------------------------------------------
 -- DLSS 5 options (ZipNativeDLSS). Values and labels match the mod's own graphics options.
@@ -95,6 +102,9 @@ local lastPanelSeq = nil
 local pending = {}           -- Frame Warp values sent and not yet seen in the hub's status: key -> {value, at}
 local seq = nil
 local open = false           -- panel shown
+local lodOpen = false        -- LOD menu window shown
+local pendingStale = false   -- a frame generation change from the last run that didn't get written
+local lastLodSeq = nil
 local htmlAliveAt = -10      -- last heartbeat from the HTML app
 local pollTimer, pushTimer = 0, 0
 local lastOldSeq = nil
@@ -171,7 +181,7 @@ M.resolutionName = resolutionName
 -- ---------------------------------------------------------------------------------------------------------------
 -- Panel preferences (kept in /settings/framewarp/panel.json)
 -- ---------------------------------------------------------------------------------------------------------------
-local prefs = {overlay = true, corner = 'topright'}
+local prefs = {overlay = true, corner = 'topright', pendingFg = nil}
 local CORNERS = {{'topleft', 'Top left'}, {'topright', 'Top right'}, {'bottomleft', 'Bottom left'}, {'bottomright', 'Bottom right'}}
 
 local function loadPrefs()
@@ -181,10 +191,11 @@ local function loadPrefs()
   if not ok or type(data) ~= 'table' then return end
   if type(data.overlay) == 'boolean' then prefs.overlay = data.overlay end
   for _, c in ipairs(CORNERS) do if data.corner == c[1] then prefs.corner = c[1] end end
+  if tonumber(data.pendingFg) then prefs.pendingFg = math.floor(tonumber(data.pendingFg)) end
 end
 
 local function savePrefs()
-  pcall(jsonWriteFile, PREFS_FILE, {overlay = prefs.overlay, corner = prefs.corner}, true)
+  pcall(jsonWriteFile, PREFS_FILE, {overlay = prefs.overlay, corner = prefs.corner, pendingFg = prefs.pendingFg}, true)
 end
 
 -- ---------------------------------------------------------------------------------------------------------------
@@ -265,6 +276,13 @@ local function panelKeyText()
   return text
 end
 
+local function lodKeyText()
+  local text = keyName(hub and hub.lodKey or 0x72)
+  if hub and hub.lodShift then text = 'Shift+' .. text end
+  if not hub or hub.lodCtrl ~= false then text = 'Ctrl+' .. text end
+  return text
+end
+
 -- What the performance overlay shows. Frame rates come from ZipNativeDLSS when it reports them (it knows the
 -- rendered and generated frame rates), otherwise from the hub, which counts the frames ReShade presents.
 local function perf(st)
@@ -272,7 +290,20 @@ local function perf(st)
   local p = {}
   local enabled = st.warp.values.Enabled == true
   if not h.running then p.warp, p.warpTone = 'Not running', 'warn'
-  elseif not h.reflex2warp or not h.runtimeLoaded then p.warp, p.warpTone = 'Not loaded', 'warn'
+  elseif not h.reflex2warp then
+    p.warp, p.warpTone = 'Not loaded', 'warn'
+    p.warpHint = 'The Reflex2Warp add-on is not loaded. Run the Frame Warp installer again.'
+  elseif not h.runtimeLoaded then
+    p.warp, p.warpTone = 'Not loaded', 'warn'
+    if not h.runtime then
+      p.warpHint = "NVIDIA's Frame Warp file (nvngx_latewarp.dll) is missing. Run the Frame Warp installer again."
+    elseif h.runtimeNextToDlss == true then
+      p.warpHint = "NVIDIA's Frame Warp file is in place. Restart BeamNG so DLSS picks it up."
+    else
+      p.warp = 'Needs fix'
+      p.warpHint = "NVIDIA's Frame Warp file has to sit next to DLSS 5's own DLSS files. Run the 3.0.3 installer again, "
+        .. 'then restart BeamNG.'
+    end
   elseif enabled then p.warp, p.warpTone = 'On', 'on'
   else p.warp, p.warpTone = 'Off', 'off' end
   p.warpOn = p.warpTone == 'on'
@@ -289,6 +320,8 @@ local function perf(st)
   if not base and out then base = (p.fgOn and mult) and out / mult or out end
   p.baseFps = base and math.floor(base + 0.5) or nil
   p.outFps = out and math.floor(out + 0.5) or nil
+  p.baseMs = p.baseFps and p.baseFps > 0 and (1000 / base) or nil
+  p.outMs = p.outFps and p.outFps > 0 and (1000 / out) or nil
   p.dlss5 = st.dlss.installed and (n and n.nrActive and 'On' or (st.dlss.values.BeamNGNativeNR and 'Waiting' or 'Off')) or nil
   return p
 end
@@ -306,6 +339,8 @@ local function state()
       reflex2warp = fresh and hub.reflex2warp == true,
       runtime = fresh and (hub.latewarpRuntime == true or hub.latewarpFile == true),
       runtimeLoaded = fresh and hub.latewarpRuntime == true,
+      runtimeNextToDlss = hub and hub.latewarpNextToDlss,   -- nil with a hub older than 3.0.3
+      lodKey = hub and lodKeyText() or 'Ctrl+F3',
       live = fresh and hub.live == true,
       liveReason = hub and hub.liveReason or '',
       presentFps = fresh and tonumber(hub.presentFps) or nil,
@@ -322,8 +357,13 @@ local function state()
       renderFps = tonumber(native.renderFps), outputFps = tonumber(native.outputFps),
       multiplier = tonumber(native.activeMultiplier), nrActive = native.nrActive == true,
     } or nil,
-    options = {dlss = dlss, warp = warp, presets = presets, corners = CORNERS},
+    options = {dlss = dlss, warp = warp, presets = presets, corners = CORNERS,
+      lod = lod and lod.options() or {}, lodPresets = lod and lod.presets() or {}},
     prefs = {overlay = prefs.overlay, corner = prefs.corner},
+    pendingFg = prefs.pendingFg,
+    pendingStale = pendingStale,
+    lod = lod and lod.state() or {enabled = false, values = {}, available = false},
+    lodOpen = lodOpen,
   }
   for _, o in ipairs(dlss) do st.dlss.values[o.key] = dlssValue(o) end
   for _, o in ipairs(warp) do st.warp.values[o.key] = warpValue(o) end
@@ -340,7 +380,47 @@ end
 -- ---------------------------------------------------------------------------------------------------------------
 function M.requestState() push() end
 
+-- Turning DLSS frame generation on or off while driving can hang the GPU (the driver resets it and BeamNG stops:
+-- "The GPU stopped responding" in d3d12GpuCrashBreadcrumbs.cpp). So an on/off change is kept and written when the
+-- game closes, to take effect at the next start; changing the multiplier while it is already on stays live.
+local function fgIsOn(v) v = tonumber(v) or 1 return v > 1 end
+
+local function deferFg(value)
+  value = math.floor((tonumber(value) or 1) + 0.5)
+  local cur = settings.getValue('BeamNGNativeFG')
+  if not fgIsOn(cur) == not fgIsOn(value) then return false end   -- not an on/off change
+  if prefs.pendingFg ~= nil and fgIsOn(prefs.pendingFg) == fgIsOn(value) then
+    prefs.pendingFg = value
+  elseif prefs.pendingFg ~= nil then
+    prefs.pendingFg = nil                                          -- picked back what is running now
+    savePrefs()
+    say('Frame generation stays ' .. (fgIsOn(cur) and 'on' or 'off'))
+    return true
+  else
+    prefs.pendingFg = value
+  end
+  savePrefs()
+  say('Saved: frame generation turns ' .. (fgIsOn(value) and ('on (' .. value .. 'x)') or 'off')
+    .. ' the next time you start BeamNG')
+  return true
+end
+
+local function applyPendingFg(reason)
+  if prefs.pendingFg == nil then return end
+  local v = prefs.pendingFg
+  prefs.pendingFg = nil
+  savePrefs()
+  local ok = pcall(function() settings.setValue('BeamNGNativeFG', v) end)
+  log('I', TAG, 'Frame generation set to ' .. tostring(v) .. ' (' .. reason .. ')' .. (ok and '' or ' failed'))
+end
+M._applyPendingFg = applyPendingFg
+
 function M.setDlss(key, value)
+  if key == 'BeamNGNativeFG' and dlssInstalled() and validDlss(dlssByKey.BeamNGNativeFG, value and math.floor((tonumber(value) or -1) + 0.5)) and deferFg(value) then
+    push()
+    return
+  end
+  if key == 'BeamNGNativeFG' and prefs.pendingFg ~= nil then prefs.pendingFg = nil; savePrefs() end
   if not setDlssValue(key, value) then log('W', TAG, 'Ignored DLSS 5 value for ' .. tostring(key)) end
   push()
 end
@@ -359,7 +439,7 @@ function M.applyPreset(id)
         for k, v in pairs(p.dlss) do
           -- 3x and up need an RTX 50; never pick them for an older card.
           if k == 'BeamNGNativeFG' and v > 2 and not (hub and hub.rtx50) then v = 2 end
-          setDlssValue(k, v)
+          if not (k == 'BeamNGNativeFG' and deferFg(v)) then setDlssValue(k, v) end
         end
       end
       say('Preset applied: ' .. p.name)
@@ -397,6 +477,25 @@ function M.setOverlayCorner(c)
   push()
 end
 
+-- LOD menu
+function M.lodSet(key, v)
+  if lod then lod.set(key, v) end
+  push()
+end
+function M.lodEnable(v)
+  if lod then lod.setEnabled(v) end
+  push()
+end
+function M.lodPreset(id)
+  if lod then lod.applyPreset(id) end
+  push()
+end
+function M.setLodOpen(v)
+  lodOpen = v and true or false
+  push()
+end
+function M.toggleLod() M.setLodOpen(not lodOpen) end
+
 function M.setOpen(v)
   open = v and true or false
   push()
@@ -418,12 +517,15 @@ local function htmlAlive() return now() - htmlAliveAt < 2.5 end
 -- ---------------------------------------------------------------------------------------------------------------
 local im = nil
 local openPtr = nil
+local drawLod   -- defined below, used by the panel's LOD tab and the LOD window
 local GREEN = {0.463, 0.725, 0.0, 1}
 local GREEN_HI = {0.62, 0.86, 0.18, 1}
 local GREEN_DIM = {0.30, 0.47, 0.0, 1}
 local ORANGE = {1.0, 0.62, 0.2, 1}
 local GREY = {0.55, 0.57, 0.6, 1}
 local WHITE = {0.95, 0.95, 0.96, 1}
+local LABEL = {0.66, 0.68, 0.72, 1}   -- labels (BeamNG's own "disabled" text colour is red, so it is not used)
+local HELP = {0.50, 0.52, 0.56, 1}    -- help lines under options
 local pushedColors, pushedVars = 0, 0
 local ui = nil   -- the ImGui calls used here, with plain fallbacks for any this BeamNG version lacks
 local ptrs = {}  -- ImGui value boxes, one per option
@@ -435,13 +537,18 @@ local function makeUi()
   u.v4 = v4
   u.text = function(t) im.Text(t) end
   u.wrapped = im.TextWrapped and function(t) im.TextWrapped(t) end or u.text
-  u.dim = im.TextDisabled and function(t) im.TextDisabled(t) end or u.text
   u.colored = im.TextColored and function(c, t) im.TextColored(v4(c), t) end or function(_, t) im.Text(t) end
+  u.dim = function(t) u.colored(LABEL, t) end
   u.dimWrapped = function(t)
-    if im.PushTextWrapPos and im.PopTextWrapPos and im.TextDisabled then
-      im.PushTextWrapPos(0); im.TextDisabled(t); im.PopTextWrapPos()
+    if im.PushTextWrapPos and im.PopTextWrapPos and im.TextColored then
+      im.PushTextWrapPos(0); im.TextColored(v4(HELP), t); im.PopTextWrapPos()
     else u.wrapped(t) end
   end
+  u.width = im.CalcTextSize and function(t)
+    local ok, sz = pcall(im.CalcTextSize, t)
+    return ok and sz and tonumber(sz.x) or nil
+  end or function() return nil end
+  u.fontScale = im.SetWindowFontScale and function(x) pcall(im.SetWindowFontScale, x) end or function() end
   u.sameLine = function(x) if x then im.SameLine(x) else im.SameLine() end end
   u.separator = im.Separator and function() im.Separator() end or function() end
   u.spacing = im.Spacing and function() im.Spacing() end or function() end
@@ -510,6 +617,7 @@ local function choiceRow(o, current, onPick, allowed)
 end
 
 local function valueText(o, v)
+  if o.offAt ~= nil and v == o.offAt then return 'Off' end
   if o.zeroText and v == 0 then return o.zeroText end
   if o.pct then
     local t = string.format('%d%%', math.floor(v * 100 + 0.5))
@@ -632,6 +740,17 @@ local function drawDlss(st)
     return
   end
   if not st.dlss.selected then ui.colored(ORANGE, 'Pick DLSS as anti-aliasing in Options > Graphics.') end
+  if st.pendingFg ~= nil then
+    ui.colored(ORANGE, 'Frame generation turns ' .. (st.pendingFg > 1 and ('on (' .. st.pendingFg .. 'x)') or 'off')
+      .. ' after you restart BeamNG.')
+    if st.pendingStale then
+      ui.dimWrapped("It didn't get saved when the game closed. Set Frame generation in Options > Graphics from the "
+        .. 'main menu instead, before you load a map.')
+    else
+      ui.dimWrapped('Switching it on or off while driving can make the GPU driver reset, so it waits for a restart. '
+        .. 'Changing 2x to 6x while it is on applies right away.')
+    end
+  end
   drawGroups(GROUPS_DLSS, dlssByKey, st.dlss.values, M.setDlss, function(o)
     if o.key == 'BeamNGNativeFG' and not h.rtx50 then return function(c) return c[1] <= 2 end end
   end)
@@ -667,6 +786,7 @@ local function drawSetup(st)
   statusPair(h.panelKey, 'this panel', nil, 90)
   statusPair(h.toggleKey, 'Frame Warp on/off', nil, 90)
   statusPair(h.calibrateKey, 'calibrate the mouse', nil, 90)
+  statusPair(h.lodKey, 'LOD menu', nil, 90)
   statusPair('Shift+F3', 'ReShade menu', nil, 90)
   ui.separator()
   ui.text('Calibrate once (and again if you change mouse sensitivity)')
@@ -675,6 +795,48 @@ local function drawSetup(st)
   ui.wrapped('3. Flick the mouse left and right: the picture should stay glued to it.')
   ui.separator()
   ui.dimWrapped('Edges smear when you turn fast: raise Edge fill. Still feels laggy: raise Latency reduction. Car wobbles in chase view: keep "Keep the car steady" on.')
+end
+
+local GROUPS_LOD = {
+  {title = 'Objects', keys = {'detail', 'cull'}, open = true},
+  {title = 'Terrain', keys = {'terrain', 'terrainTex'}, open = true},
+  {title = 'Vegetation', keys = {'grass'}, open = true},
+  {title = 'View', keys = {'draw'}, open = true},
+}
+local lodEnabledPtr = nil
+
+drawLod = function(st, inPanel)
+  local l = st.lod
+  if not lod then ui.colored(ORANGE, 'The LOD settings did not load. Run the installer again.') return end
+  if not l.available then ui.colored(ORANGE, "This BeamNG version doesn't let mods change LOD values.") return end
+  if l.message then ui.colored(GREEN, l.message) end
+  if ui.checkbox then
+    lodEnabledPtr = lodEnabledPtr or im.BoolPtr(l.enabled)
+    lodEnabledPtr[0] = l.enabled
+    if im.Checkbox('Use these LOD settings##fwlodon', lodEnabledPtr) then M.lodEnable(lodEnabledPtr[0] == true) end
+  elseif ui.button((l.enabled and 'ON   ' or 'OFF  ') .. 'Use these LOD settings##fwlodon') then
+    M.lodEnable(not l.enabled)
+  end
+  ui.dimWrapped(l.enabled and 'Values are multiples of the game\'s own, and stay applied when a map loads or a graphics option changes.'
+    or "Off: BeamNG uses its own LOD values. Moving any slider or picking a preset turns this on.")
+  ui.spacing()
+  ui.dim('Presets')
+  for i, p in ipairs(st.options.lodPresets) do
+    if i > 1 then ui.sameLine() end
+    if ui.button(p.name .. '##lodpreset', 104) then M.lodPreset(p.id) end
+    ui.tooltip(p.desc)
+  end
+  ui.spacing()
+  local byKey = {}
+  for _, o in ipairs(st.options.lod) do byKey[o.key] = o end
+  drawGroups(GROUPS_LOD, byKey, l.values, M.lodSet)
+  if not l.level then ui.dimWrapped('Draw distance applies once a map is loaded.') end
+  ui.spacing()
+  if inPanel then
+    if ui.button('Open as its own window (' .. st.hub.lodKey .. ')') then M.setLodOpen(true) end
+    ui.sameLine()
+  end
+  if ui.button('Back to game defaults##lodreset') then M.lodPreset('default') end
 end
 
 local function pushTheme()
@@ -724,8 +886,10 @@ local function drawWindow()
     if not shown then return end
     drawStatusStrip(st)
     if not h.running then ui.colored(ORANGE, 'The Frame Warp add-on is not running. Run the installer again.')
-    elseif not h.reflex2warp then ui.colored(ORANGE, 'Reflex2Warp is not loaded. Run the installer again.')
-    elseif not h.runtime then ui.colored(ORANGE, "NVIDIA's Frame Warp file is missing. Run the installer again.")
+    elseif st.perf.warpHint then
+      if im.PushTextWrapPos then im.PushTextWrapPos(0) end
+      ui.colored(ORANGE, st.perf.warpHint)
+      if im.PopTextWrapPos then im.PopTextWrapPos() end
     elseif not h.live then ui.dimWrapped('Frame Warp changes apply after a restart (' .. (h.liveReason or '') .. ').') end
     if st.message then ui.colored(GREEN, st.message) end
     ui.separator()
@@ -741,12 +905,14 @@ local function drawWindow()
       if im.BeginTabBar('fwtabs') then
         if im.BeginTabItem('DLSS 5') then drawDlss(st); im.EndTabItem() end
         if im.BeginTabItem('Frame Warp') then drawWarp(st); im.EndTabItem() end
+        if im.BeginTabItem('LOD') then drawLod(st, true); im.EndTabItem() end
         if im.BeginTabItem('Overlay and keys') then drawSetup(st); im.EndTabItem() end
         im.EndTabBar()
       end
     else
       ui.colored(GREEN, 'DLSS 5'); drawDlss(st); ui.separator()
       ui.colored(GREEN, 'Frame Warp'); drawWarp(st); ui.separator()
+      ui.colored(GREEN, 'LOD'); drawLod(st, true); ui.separator()
       ui.colored(GREEN, 'Overlay and keys'); drawSetup(st)
     end
   end)
@@ -772,6 +938,34 @@ local function displaySize()
   return nil
 end
 
+local lodPtr = nil
+local lodFailed = false
+local function drawLodWindow()
+  im = im or ui_imgui
+  if not im then error('ImGui is not available') end
+  ui = ui or makeUi()
+  lodPtr = lodPtr or im.BoolPtr(true)
+  lodPtr[0] = true
+  local st = state()
+  pushedColors, pushedVars = 0, 0
+  if im.SetNextWindowSize and im.ImVec2 then im.SetNextWindowSize(im.ImVec2(430, 600), im.Cond_FirstUseEver) end
+  pushTheme()
+  local shown = im.Begin('Detail and LOD##fwlod', lodPtr)
+  local ok, err = pcall(function()
+    if not shown then return end
+    local p = st.perf
+    statusPair('Output fps', p.outFps and tostring(p.outFps) or '-', nil, 100); ui.sameLine(200)
+    statusPair('Base fps', p.baseFps and tostring(p.baseFps) or '-', nil, 280)
+    ui.separator()
+    drawLod(st, false)
+  end)
+  im.End()
+  ui.popVars(pushedVars)
+  ui.pop(pushedColors)
+  if not ok then error(err) end
+  if not lodPtr[0] then M.setLodOpen(false) end
+end
+
 local function drawOverlay()
   im = im or ui_imgui
   if not im then error('ImGui is not available') end
@@ -787,24 +981,44 @@ local function drawOverlay()
     im.SetNextWindowPos(im.ImVec2(right and (w - pad) or pad, bottom and (hgt - pad) or (pad + 40)), im.Cond_Always,
       im.ImVec2(right and 1 or 0, bottom and 1 or 0))
   end
-  if im.SetNextWindowBgAlpha then im.SetNextWindowBgAlpha(0.8) end
-  ui.push('Col_WindowBg', {0.04, 0.045, 0.05, 0.8})
-  ui.push('Col_Border', {0.463, 0.725, 0.0, 0.55})
-  ui.var1('StyleVar_WindowRounding', 6)
-  ui.var1('StyleVar_WindowBorderSize', 1)
-  ui.var2('StyleVar_WindowPadding', 10, 8)
-  ui.var2('StyleVar_ItemSpacing', 6, 3)
+  if im.SetNextWindowBgAlpha then im.SetNextWindowBgAlpha(0.78) end
+  ui.push('Col_WindowBg', {0.02, 0.022, 0.025, 0.78})
+  ui.push('Col_Border', {0, 0, 0, 0})
+  ui.push('Col_Separator', {0.463, 0.725, 0.0, 0.9})
+  ui.var1('StyleVar_WindowRounding', 3)
+  ui.var1('StyleVar_WindowBorderSize', 0)
+  ui.var2('StyleVar_WindowPadding', 12, 9)
+  ui.var2('StyleVar_ItemSpacing', 8, 2)
   local flags = ui.flags('WindowFlags_NoTitleBar', 'WindowFlags_NoResize', 'WindowFlags_NoMove', 'WindowFlags_NoScrollbar',
     'WindowFlags_AlwaysAutoResize', 'WindowFlags_NoSavedSettings', 'WindowFlags_NoFocusOnAppearing', 'WindowFlags_NoNav',
     'WindowFlags_NoInputs', 'WindowFlags_NoMouseInputs', 'WindowFlags_NoBringToFrontOnFocus', 'WindowFlags_NoCollapse')
   local shown = im.Begin('##fwoverlay', nil, flags)
   local ok, err = pcall(function()
     if not shown then return end
-    statusPair('FRAME WARP', p.warp, p.warpTone, 96)
-    statusPair('FRAME GEN', p.fg, p.fgOn and 'on' or 'off', 96)
-    ui.dim('BASE'); ui.sameLine(96); ui.colored(WHITE, p.baseFps and (p.baseFps .. ' fps') or '-')
-    ui.dim('OUTPUT'); ui.sameLine(96); ui.colored(p.fgOn and GREEN or WHITE, p.outFps and (p.outFps .. ' fps') or '-')
-    if p.dlss5 then ui.dim('DLSS 5'); ui.sameLine(96); ui.colored(p.dlss5 == 'On' and GREEN or GREY, p.dlss5) end
+    -- Big frame rate first, the way GPU overlays show it, then the details in two tidy columns.
+    local fps = p.outFps and tostring(p.outFps) or '--'
+    ui.fontScale(2.0)
+    ui.colored(WHITE, fps)
+    ui.fontScale(1.0)
+    ui.sameLine()
+    ui.colored(GREEN, 'FPS')
+    if p.outMs then ui.sameLine(); ui.colored(LABEL, string.format('%.1f ms', p.outMs)) end
+    ui.separator()
+    local rows = {
+      {'RENDERED', p.baseFps and (p.baseFps .. ' fps') or '--', WHITE},
+      {'FRAME GEN', p.fgOn and string.upper(p.fg) or (p.fg == 'Waiting' and 'WAITING' or 'OFF'),
+        p.fgOn and GREEN or (p.fg == 'Waiting' and ORANGE or GREY)},
+      {'FRAME WARP', string.upper(p.warp or '--'), p.warpTone == 'on' and GREEN or p.warpTone == 'warn' and ORANGE or GREY},
+    }
+    if p.dlss5 then rows[#rows + 1] = {'DLSS 5', string.upper(p.dlss5), p.dlss5 == 'On' and GREEN or GREY} end
+    local x = 0
+    for _, r in ipairs(rows) do x = math.max(x, ui.width(r[1]) or (#r[1] * 8)) end
+    x = x + 22
+    for _, r in ipairs(rows) do
+      ui.colored(LABEL, r[1])
+      ui.sameLine(x)
+      ui.colored(r[3], r[2])
+    end
   end)
   im.End()
   ui.popVars(pushedVars)
@@ -823,6 +1037,11 @@ local function poll()
     if ps then
       if lastPanelSeq ~= nil and ps ~= lastPanelSeq and hubFresh() then M.toggle() end
       lastPanelSeq = ps
+    end
+    local ls = tonumber(s.lodSeq)
+    if ls then
+      if lastLodSeq ~= nil and ls ~= lastLodSeq and hubFresh() then M.toggleLod() end
+      lastLodSeq = ls
     end
     settlePending()
   end
@@ -858,6 +1077,17 @@ function M.onUpdate(dtReal)
       log('E', TAG, 'The performance overlay failed (' .. tostring(err) .. ')')
     end
   end
+  if lod then
+    local ok, err = pcall(lod.update, dtReal)
+    if not ok then log('W', TAG, 'LOD: ' .. tostring(err)) end
+  end
+  if lodOpen and not lodFailed then
+    local ok, err = pcall(drawLodWindow)
+    if not ok then
+      lodFailed = true
+      log('E', TAG, 'The LOD window failed (' .. tostring(err) .. '). The LOD tab in the F3 panel still works.')
+    end
+  end
   if open and not htmlAlive() and not imguiFailed then
     local ok, err = pcall(drawWindow)
     if not ok then
@@ -871,8 +1101,28 @@ function M.onSettingsChanged()
   if open or htmlAlive() then push() end
 end
 
+-- Frame generation on/off picked in the panel is written as the game closes, so it starts with the new value.
+function M.onExit() applyPendingFg('game closing') end
+function M.onPreExit() applyPendingFg('game closing') end
+
+function M.onClientPostStartMission()
+  if lod then pcall(lod.levelLoaded) end
+end
+
 function M.onExtensionLoaded()
   pcall(loadPrefs)
+  if lod then
+    local ok, err = pcall(lod.init)
+    if not ok then log('W', TAG, 'LOD: ' .. tostring(err)) end
+  end
+  if prefs.pendingFg ~= nil then
+    if tonumber(settings.getValue('BeamNGNativeFG')) == prefs.pendingFg then
+      prefs.pendingFg = nil
+      savePrefs()
+    else
+      pendingStale = true   -- the game didn't let us write it on the way out
+    end
+  end
   local ok = pcall(poll)
   if not ok then hub = nil end
   local old = readJson(OLD_REQUEST_FILE)

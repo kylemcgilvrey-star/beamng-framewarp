@@ -452,6 +452,7 @@ public class Installer
 			manifest.Save(bin64);
 			ui.Step(50, "Getting NVIDIA's Frame Warp runtime…");
 			await InstallRuntime(bin64, temp, manifest, ct);
+			V3.PlaceRuntimeNextToDlss(bin64, manifest, ui.Log);
 			manifest.Save(bin64);
 			ui.Step(92, "Setting up BeamNG…");
 			ConfigureGame(bin64);
@@ -839,6 +840,7 @@ public class Installer
 			await Task.Run(delegate
 			{
 				Extras.InstallDlss5(bin64, package, manifest, ui.Step, ui.Log, temp);
+				V3.PlaceRuntimeNextToDlss(bin64, manifest, ui.Log);
 			});
 			if (File.Exists(Path.Combine(bin64, "FrameWarpHub.addon64")))
 			{

@@ -16,11 +16,16 @@ Not affiliated with or endorsed by NVIDIA or BeamNG GmbH. NVIDIA, GeForce RTX, D
 | F3 | Open or close the Frame Warp panel |
 | F4 | Turn Frame Warp on or off |
 | F9 | Calibrate: press, turn one full circle with the mouse, press again |
+| Ctrl+F3 | Detail and LOD menu (also the LOD tab in the panel) |
 | Shift+F3 | ReShade menu |
+
+Turning frame generation on or off is saved and applied the next time BeamNG starts, because switching it live can make the GPU stop responding. Changing the multiplier while it's on stays live.
 
 To remove everything, run the installer again and click Uninstall. Files it replaced are restored from `.framewarp-backup` copies.
 
 Single-player only. Don't use it on BeamMP or any server with anti-cheat.
+
+DirectX 12 only: Frame Warp (NVIDIA's Latewarp through Reflex2Warp) and DLSS 5 hook D3D12, so the Vulkan renderer isn't supported. Controllers work, because the warp follows the game's camera rather than the mouse. Split screen isn't supported: the warp uses one camera per frame, and split screen draws two.
 
 ### What you need
 

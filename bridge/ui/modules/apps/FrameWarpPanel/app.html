@@ -69,9 +69,14 @@
     .fwp .stat { background: #17191c; border: 1px solid #23262a; border-radius: 4px; padding: 7px 8px; }
     .fwp .stat .k { font-size: 10px; color: #7f858d; letter-spacing: .1em; text-transform: uppercase; }
     .fwp .stat .v { font-size: 15px; font-weight: 600; margin-top: 2px; font-variant-numeric: tabular-nums; }
-    .fwp .perf { display: grid; grid-template-columns: repeat(4, 1fr); border-bottom: 1px solid #23262a; background: #111214; }
-    .fwp .perf > div { padding: 8px 10px 9px; border-right: 1px solid #1e2124; }
-    .fwp .perf > div:last-child { border-right: 0; }
+    .fwp .perf { border-bottom: 1px solid #23262a; background: #0b0c0d; border-top: 2px solid #76b900; }
+    .fwp .perf .big { display: flex; align-items: baseline; gap: 6px; padding: 8px 14px 4px; }
+    .fwp .perf .big .n { font-size: 30px; font-weight: 700; color: #fff; font-variant-numeric: tabular-nums; letter-spacing: -.01em; }
+    .fwp .perf .big .u { font-size: 12px; font-weight: 700; color: #76b900; letter-spacing: .12em; }
+    .fwp .perf .big .ms { margin-left: auto; font-size: 12px; color: #8b9098; font-variant-numeric: tabular-nums; }
+    .fwp .perf .cols { display: flex; }
+    .fwp .perf .cols > div { flex: 1; padding: 4px 14px 9px; border-right: 1px solid #1a1c1f; }
+    .fwp .perf .cols > div:last-child { border-right: 0; }
     .fwp .perf .k { font-size: 9.5px; color: #7f858d; letter-spacing: .12em; text-transform: uppercase; }
     .fwp .perf .v { font-size: 15px; font-weight: 600; margin-top: 3px; font-variant-numeric: tabular-nums; color: #fff; }
     .fwp .perf .v small { font-size: 10.5px; color: #8b9098; font-weight: 500; margin-left: 2px; }
@@ -103,14 +108,21 @@
       <span class="x" ng-click="open(false)" title="Close ({{st.hub.panelKey}})">&times;</span>
     </div>
     <div class="perf">
-      <div><div class="k">Frame Warp</div><div class="v" ng-class="perf().warpTone">{{perf().warp || '-'}}</div></div>
-      <div><div class="k">Frame gen</div><div class="v" ng-class="perf().fgOn ? 'on' : (perf().fg == 'Waiting' ? 'warn' : 'off')">{{perf().fg || 'Off'}}</div></div>
-      <div><div class="k">Base</div><div class="v">{{perf().baseFps || '-'}}<small ng-if="perf().baseFps">fps</small></div></div>
-      <div><div class="k">Output</div><div class="v">{{perf().outFps || '-'}}<small ng-if="perf().outFps">fps</small></div></div>
+      <div class="big">
+        <span class="n">{{perf().outFps || '--'}}</span><span class="u">FPS</span>
+        <span class="ms" ng-if="perf().outMs">{{perf().outMs | number:1}} ms</span>
+      </div>
+      <div class="cols">
+        <div><div class="k">Rendered</div><div class="v">{{perf().baseFps || '--'}}<small ng-if="perf().baseFps">fps</small></div></div>
+        <div><div class="k">Frame gen</div><div class="v" ng-class="perf().fgOn ? 'on' : (perf().fg == 'Waiting' ? 'warn' : 'off')">{{perf().fg || 'Off'}}</div></div>
+        <div><div class="k">Frame Warp</div><div class="v" ng-class="perf().warpTone">{{perf().warp || '--'}}</div></div>
+        <div ng-if="perf().dlss5"><div class="k">DLSS 5</div><div class="v" ng-class="perf().dlss5 == 'On' ? 'on' : 'off'">{{perf().dlss5}}</div></div>
+      </div>
     </div>
     <div class="tabs">
       <div class="tab" ng-class="{sel: tab=='dlss'}" ng-click="tab='dlss'">DLSS 5</div>
       <div class="tab" ng-class="{sel: tab=='warp'}" ng-click="tab='warp'">Frame Warp</div>
+      <div class="tab" ng-class="{sel: tab=='lod'}" ng-click="tab='lod'">LOD</div>
       <div class="tab" ng-class="{sel: tab=='guide'}" ng-click="tab='guide'">Overlay and keys</div>
     </div>
 
@@ -118,7 +130,7 @@
       <div class="note" ng-if="problem()">{{problem()}}</div>
       <div class="note ok" ng-if="st.message">{{st.message}}</div>
 
-      <div class="presets" ng-if="tab!='guide'">
+      <div class="presets" ng-if="tab=='dlss' || tab=='warp'">
         <div class="preset" ng-repeat="p in st.options.presets track by p.id" ng-click="preset(p.id)">
           <div class="n">{{p.name}}</div><div class="d">{{p.desc}}</div>
         </div>
@@ -131,6 +143,11 @@
         </div>
         <div ng-if="st.dlss.installed">
           <div class="note" ng-if="!st.dlss.selected">Pick <b>DLSS</b> as anti-aliasing in Options &gt; Graphics to use these.</div>
+          <div class="note" ng-if="st.pendingFg !== null && st.pendingFg !== undefined">
+            Frame generation turns <b>{{st.pendingFg > 1 ? 'on (' + st.pendingFg + 'x)' : 'off'}}</b> after you restart BeamNG.
+            <span ng-if="!st.pendingStale">Switching it on or off while driving can make the GPU driver reset, so it waits for a restart. Changing 2x to 6x while it's on applies right away.</span>
+            <span ng-if="st.pendingStale">It didn't get saved when the game closed. Set Frame generation in Options &gt; Graphics from the main menu instead.</span>
+          </div>
           <div class="label">DLSS 5</div>
           <div class="row" ng-repeat="o in st.options.dlss track by o.key" ng-if="visible('dlss', o)">
             <div ng-if="o.kind=='bool'" class="line">
@@ -183,6 +200,36 @@
         <div class="btn" ng-click="resetWarp()">Reset Frame Warp to defaults</div>
       </div>
 
+      <!-- LOD -->
+      <div ng-if="tab=='lod'">
+        <div class="note dim" ng-if="!st.lod.available">This BeamNG version doesn't let mods change LOD values.</div>
+        <div ng-if="st.lod.available">
+          <div class="note ok" ng-if="st.lod.message">{{st.lod.message}}</div>
+          <div class="row">
+            <div class="line">
+              <span class="name">Use these LOD settings</span>
+              <span class="switch" ng-class="{on: st.lod.enabled}" ng-click="lodEnable(!st.lod.enabled)"></span>
+            </div>
+            <div class="help">Values are multiples of the game's own and stay applied when a map loads or a graphics option changes.</div>
+          </div>
+          <div class="presets" style="margin-top:10px">
+            <div class="preset" ng-repeat="p in st.options.lodPresets track by p.id" ng-click="lodPreset(p.id)">
+              <div class="n">{{p.name}}</div><div class="d">{{p.desc}}</div>
+            </div>
+          </div>
+          <div ng-repeat="g in lodGroups">
+            <div class="label">{{g}}</div>
+            <div class="row" ng-repeat="o in st.options.lod track by o.key" ng-if="inGroup(o, g)">
+              <div class="line"><span class="name">{{o.label}}</span><span class="val">{{format(o, value('lod', o.key))}}</span></div>
+              <input type="range" fwp-range="o" fwp-group="'lod'">
+              <div class="help" ng-if="o.help">{{o.help}}</div>
+            </div>
+          </div>
+          <div class="btn" ng-click="lodWindow()">Open as its own window ({{st.hub.lodKey}})</div>
+          <div class="btn" ng-click="lodPreset('default')">Back to game defaults</div>
+        </div>
+      </div>
+
       <!-- Setup guide -->
       <div ng-if="tab=='guide'">
         <div class="label">Performance overlay</div>
@@ -201,6 +248,7 @@
           <kbd>{{st.hub.panelKey}}</kbd><span>Open or close this panel</span>
           <kbd>{{st.hub.toggleKey}}</kbd><span>Frame Warp on or off</span>
           <kbd>{{st.hub.calibrateKey}}</kbd><span>Calibrate the mouse</span>
+          <kbd>{{st.hub.lodKey}}</kbd><span>LOD menu</span>
           <kbd>Shift+F3</kbd><span>ReShade menu (advanced)</span>
         </div>
         <div class="label">First drive</div>
