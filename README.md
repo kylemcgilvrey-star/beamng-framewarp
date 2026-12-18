@@ -45,6 +45,12 @@ Controllers and wheels work: the warp follows the game's camera rather than the 
 
 Split screen: DLSS 5 and frame generation keep running. Frame Warp turns the whole screen with one camera per frame, so in split screen it would turn every player with player 1's view. The panel pauses Frame Warp while split screen runs and turns it back on afterwards ("Pause Frame Warp in split screen", on by default). Warping each player's view on its own would need changes deep inside Reflex2Warp and NVIDIA's Latewarp, which this mod doesn't attempt.
 
+### Frame generation and smeary edges
+
+"Match frame rate to my display" caps the rendered frame rate only with a Fixed multiplier, and never below 60 rendered fps. In Dynamic and Auto, DLSS picks the multiplier from the rendered frame rate, so a cap would push it to the highest multiplier (3.0.4 to 3.0.6 could get stuck at 4x to 6x this way).
+
+Frame generation and Frame Warp both make frames from the rendered ones. Below about 50 rendered fps the made-up frames show it, most of all at the screen edges a turn uncovers. The overlay shows the rendered rate in orange then, and the panel offers "Clean up edges": frame generation 2x Fixed, Latency reduction 0, Edge fill 0.5 and Clean warp Auto. The overlay also says how frame generation was picked (Fixed, Dynamic up to a multiplier) and marks it in orange when the running multiplier isn't the one picked.
+
 ### Performance overlay
 
 The overlay shows the frame rate you see, the rendered frame rate, frame generation, Frame Warp, DLSS 5, video memory and the 1% low: the average frame rate of the slowest 1% of rendered frames over the last few seconds. Close to the rendered frame rate means smooth; far below it means hitches, which the panel also counts. A Compact style shows only the frame rate and one line for frame generation and Frame Warp.

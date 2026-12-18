@@ -9,7 +9,7 @@
 local M = {}
 
 local TAG = 'FrameWarp'
-local VERSION = '3.0.6'
+local VERSION = '3.0.7'
 local DIR = '/settings/framewarp/'
 local STATUS_FILE = DIR .. 'fw_status.json'
 local REQUEST_FILE = DIR .. 'fw_request.json'
@@ -72,7 +72,7 @@ local warp = {
   {key = 'CleanWarp', kind = 'choice', label = 'Clean warp', default = 1,
     choices = {{0, 'Off'}, {1, 'Auto (default)'}, {2, 'Prefer for small turns'}}},
   {key = 'EdgeBlur', kind = 'float', min = 0, max = 2, step = 0.1, fmt = '%.1f', label = 'Edge fill', default = 1.0,
-    help = 'Softens the screen edges a turn uncovers (0 = off)'},
+    help = 'Fills the screen edges a turn uncovers with nearby scenery. Lower it if edges look mushy; 0 leaves them stretched.'},
   {key = 'MaxAngle', kind = 'float', min = 1, max = 45, step = 1, fmt = '%.0f deg', label = 'Largest warp', default = 20.0},
   {key = 'WarpMovementThirdPerson', kind = 'bool', label = 'Warp chase-camera movement', default = false},
   {key = 'ProtectCharacter', kind = 'bool', label = 'Keep the car steady in chase view', default = true},
@@ -276,17 +276,28 @@ local function restoreCap()
   log('I', TAG, 'Frame limit put back to ' .. tostring(b.enabled and b.value or 'off'))
 end
 
+local MIN_CAP_FPS = 60
 local function updateCap(dt)
   capTimer = capTimer + (dt or 0)
   if capTimer < 2 then return end
   capTimer = 0
   local hz = hub and tonumber(hub.refreshHz)
-  local mult = native and tonumber(native.activeMultiplier)
+  local active = native and tonumber(native.activeMultiplier)
+  local mode = tonumber(settings.getValue('BeamNGNativeFGMode')) or 0
+  local picked = tonumber(settings.getValue('BeamNGNativeFG')) or 0
   local supported = tonumber(getSetting(CAP_VALUE)) ~= nil
-  local target
-  if hz and hz > 0 and mult and mult > 1 then target = math.max(20, math.floor(hz * 0.97 / mult)) end
-  capInfo = {refresh = hz, mult = mult and math.floor(mult + 0.5), target = target, supported = supported,
-    on = prefs.matchCap}
+  local target, why
+  -- Only a fixed multiplier can be matched to the display. In Dynamic and Auto, DLSS picks the multiplier from
+  -- the rendered frame rate: a cap would push it up, the cap would follow it down, and it would end up stuck at
+  -- the highest multiplier with very few rendered frames (that was 3.0.4 to 3.0.6).
+  if active and active > 1 and mode ~= 0 then why = 'dynamic'
+  elseif hz and hz > 0 and active and active > 1 and picked > 1 then
+    target = math.floor(hz * 0.97 / picked)
+    -- Below 60 rendered fps, frame generation and Frame Warp smear and the game reacts late: never cap that low.
+    if target < MIN_CAP_FPS then target, why = nil, 'low' end
+  end
+  capInfo = {refresh = hz, mult = picked > 1 and math.floor(picked + 0.5) or (active and math.floor(active + 0.5)),
+    target = target, supported = supported, on = prefs.matchCap, why = why}
   if not supported then return end
   if prefs.matchCap and target then
     if not prefs.capBase then
@@ -438,7 +449,21 @@ local function perf(st)
   local mult = n and tonumber(n.multiplier) or nil
   local fgSetting = st.dlss.installed and tonumber(st.dlss.values.BeamNGNativeFG) or 0
   p.fgOn = mult ~= nil and mult > 1
-  if p.fgOn then p.fg = string.format('%dx', math.floor(mult + 0.5))
+  local fgMode = st.dlss.installed and tonumber(st.dlss.values.BeamNGNativeFGMode) or 0
+  p.fgMode = (fgMode == 1 and 'Dynamic') or (fgMode == 2 and 'Auto') or 'Fixed'
+  p.fgSet = fgSetting and fgSetting > 1 and math.floor(fgSetting + 0.5) or nil
+  if p.fgOn then
+    p.fgMult = math.floor(mult + 0.5)
+    p.fg = string.format('%dx', p.fgMult)
+    -- Say what runs and how it was picked, so a multiplier that moves on its own or doesn't follow the panel is clear.
+    if fgMode ~= 0 then
+      p.fgDetail = string.format('%s, up to %dx', p.fgMode, p.fgSet or p.fgMult)
+    elseif p.fgSet and p.fgSet ~= p.fgMult then
+      p.fgDetail = string.format('picked %dx', p.fgSet)
+      p.fgMismatch = true
+    else
+      p.fgDetail = 'Fixed'
+    end
   elseif fgSetting and fgSetting > 1 then p.fg = 'Waiting'   -- picked, but not running (e.g. DLSS not selected)
   else p.fg = 'Off' end
 
@@ -456,6 +481,20 @@ local function perf(st)
     p.vram = string.format('%.1f / %.1f GB', used / 1024, budget / 1024)
     p.vramPct = math.floor(used * 100 / budget + 0.5)
     p.vramTone = p.vramPct >= 95 and 'bad' or (p.vramPct >= 85 and 'warn' or 'on')
+  end
+  -- Frame generation and Frame Warp both make up frames from the rendered ones: with few rendered frames the
+  -- made-up ones show it, most of all at the screen edges a turn uncovers.
+  if p.fgOn and p.baseFps and p.baseFps < 50 then
+    p.baseLow = true
+    p.smearHint = string.format('Only %d rendered fps with %s frame generation: edges smear and the car reacts late. '
+      .. '"Clean up edges" sets frame generation to 2x Fixed and Frame Warp to its calmest settings.', p.baseFps, p.fg)
+  elseif p.warpOn and p.baseFps and p.baseFps < 45 then
+    p.smearHint = string.format('Only %d rendered fps: Frame Warp turns the picture further between frames, so the '
+      .. 'edges it uncovers smear. Lower the DLSS 5 resolution or the LOD settings for more fps, or Edge fill for '
+      .. 'less blur.', p.baseFps)
+  elseif p.fgMismatch then
+    p.smearHint = string.format('Frame generation runs at %s, not the %dx you picked. Restart BeamNG if it stays that way.',
+      p.fg, p.fgSet)
   end
   if pacing then
     p.low1Fps = pacing.low1
@@ -799,6 +838,38 @@ local function loadLastSession()
   end
 end
 
+-- Smeary edges: more rendered frames and smaller warps. Frame generation 2x Fixed (a live change while it is on),
+-- Frame Warp aiming along the game's own timeline (Latency reduction 0) with a lighter edge fill.
+function M.cleanUpEdges()
+  local done = {}
+  if tonumber(settings.getValue('BeamNGNativeFGMode')) ~= 0 then
+    setDlssValue('BeamNGNativeFGMode', 0)
+    done[#done + 1] = 'frame generation Fixed'
+  end
+  local fg = tonumber(settings.getValue('BeamNGNativeFG')) or 0
+  if fg > 2 then
+    M.setDlss('BeamNGNativeFG', 2)
+    done[#done + 1] = 'frame generation 2x'
+  end
+  if hubFresh() then
+    if (tonumber(warpValue(warpByKey.LatencyReduction)) or 0) > 0 then
+      setWarpValue('LatencyReduction', 0)
+      done[#done + 1] = 'Latency reduction 0'
+    end
+    if (tonumber(warpValue(warpByKey.EdgeBlur)) or 0) > 0.6 then
+      setWarpValue('EdgeBlur', 0.5)
+      done[#done + 1] = 'Edge fill 0.5'
+    end
+    if tonumber(warpValue(warpByKey.CleanWarp)) == 2 then
+      setWarpValue('CleanWarp', 1)
+      done[#done + 1] = 'Clean warp Auto'
+    end
+  end
+  capTimer = 99
+  say(#done > 0 and ('Cleaner edges: ' .. table.concat(done, ', ')) or 'Already on the cleanest settings')
+  push()
+end
+
 -- After a crash: the settings least likely to load the GPU, kept until the player changes them.
 function M.useSaferSettings()
   local done = {}
@@ -1052,8 +1123,9 @@ end
 local function drawStatusStrip(st)
   local p = st.perf
   statusPair('Frame Warp', p.warp, p.warpTone, 90); ui.sameLine(200)
-  statusPair('Frame gen', p.fg, p.fgOn and 'on' or 'off', 280)
-  statusPair('Base fps', p.baseFps and tostring(p.baseFps) or '-', nil, 90); ui.sameLine(200)
+  statusPair('Frame gen', p.fgOn and p.fgDetail and (p.fg .. '  (' .. p.fgDetail .. ')') or p.fg,
+    p.fgMismatch and 'warn' or (p.fgOn and 'on' or 'off'), 280)
+  statusPair('Base fps', p.baseFps and tostring(p.baseFps) or '-', p.baseLow and 'warn' or nil, 90); ui.sameLine(200)
   statusPair('Output fps', p.outFps and tostring(p.outFps) or '-', p.fgOn and 'on' or nil, 280)
   if p.low1Fps then
     statusPair('1% low', tostring(p.low1Fps), p.paceTone == 'warn' and 'warn' or nil, 90); ui.sameLine(200)
@@ -1087,6 +1159,13 @@ end
 local capPtr = nil
 local function capText(c)
   c = c or {}
+  if c.why == 'dynamic' then
+    return 'Not capping: in Dynamic and Auto frame generation, DLSS picks the multiplier itself, and a cap would '
+      .. 'push it to the highest one. Pick Fixed to use this.'
+  elseif c.why == 'low' then
+    return string.format('Not capping: %dx on a %d Hz display would leave fewer than 60 rendered fps, which '
+      .. 'smears edges and adds lag. Pick a lower multiplier to use this.', c.mult or 0, c.refresh or 0)
+  end
   if not c.target then
     return 'With frame generation on, caps the rendered frame rate so the generated frames fit your display. '
       .. 'Less GPU load and heat, no frames you would see are lost.'
@@ -1292,6 +1371,12 @@ local function drawWindow()
       ui.colored(ORANGE, st.perf.warpHint)
       if im.PopTextWrapPos then im.PopTextWrapPos() end
     elseif not h.live then ui.dimWrapped('Frame Warp changes apply after a restart (' .. (h.liveReason or '') .. ').') end
+    if st.perf.smearHint then
+      if im.PushTextWrapPos then im.PushTextWrapPos(0) end
+      ui.colored(ORANGE, st.perf.smearHint)
+      if im.PopTextWrapPos then im.PopTextWrapPos() end
+      if st.perf.baseLow and ui.button('Clean up edges##fwclean') then M.cleanUpEdges() end
+    end
     if st.lastSession then
       if im.PushTextWrapPos then im.PushTextWrapPos(0) end
       ui.colored(ORANGE, lastSessionText(st.lastSession))
@@ -1413,8 +1498,10 @@ local function drawOverlay()
     if p.outMs then ui.sameLine(); ui.colored(LABEL, string.format('%.1f ms', p.outMs)) end
     ui.separator()
     if prefs.overlayStyle == 'compact' then
-      local fgText = p.fgOn and (string.upper(p.fg) .. ' FG') or 'FG OFF'
-      ui.colored(p.fgOn and GREEN or GREY, fgText)
+      local fgText = p.fgOn and (string.upper(p.fg) .. ' FG' .. (p.fgMode ~= 'Fixed' and (' ' .. string.upper(p.fgMode)) or ''))
+        or 'FG OFF'
+      ui.colored(p.fgMismatch and ORANGE or (p.fgOn and GREEN or GREY), fgText)
+      if p.baseLow then ui.sameLine(); ui.colored(ORANGE, p.baseFps .. ' RENDERED') end
       ui.sameLine()
       ui.colored(p.warpTone == 'on' and GREEN or p.warpTone == 'warn' and ORANGE or GREY,
         p.warpTone == 'on' and 'WARP ON' or ('WARP ' .. string.upper(p.warp or '--')))
@@ -1422,9 +1509,10 @@ local function drawOverlay()
       return
     end
     local rows = {
-      {'RENDERED', p.baseFps and (p.baseFps .. ' fps') or '--', WHITE},
-      {'FRAME GEN', p.fgOn and string.upper(p.fg) or (p.fg == 'Waiting' and 'WAITING' or 'OFF'),
-        p.fgOn and GREEN or (p.fg == 'Waiting' and ORANGE or GREY)},
+      {'RENDERED', p.baseFps and (p.baseFps .. ' fps') or '--', p.baseLow and ORANGE or WHITE},
+      {'FRAME GEN', p.fgOn and (string.upper(p.fg) .. (p.fgDetail and ('  ' .. string.upper(p.fgDetail)) or ''))
+        or (p.fg == 'Waiting' and 'WAITING' or 'OFF'),
+        p.fgMismatch and ORANGE or (p.fgOn and GREEN or (p.fg == 'Waiting' and ORANGE or GREY))},
       {'FRAME WARP', string.upper(p.warp or '--'), p.warpTone == 'on' and GREEN or p.warpTone == 'warn' and ORANGE or GREY},
     }
     if p.low1Fps and prefs.overlayStyle ~= 'compact' then

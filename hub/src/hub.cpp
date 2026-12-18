@@ -33,7 +33,7 @@ extern "C" __declspec(dllexport) const char* DESCRIPTION =
 
 namespace {
 
-constexpr const char* kHubVersion = "3.0.6";
+constexpr const char* kHubVersion = "3.0.7";
 
 // ------------------------------------------------------------------------------------------------
 // Reflex2Warp settings layouts
