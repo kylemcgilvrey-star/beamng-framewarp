@@ -29,7 +29,7 @@ BeamNG has no ray tracing of its own, and real hardware ray tracing (DXR) can't 
 
 It isn't installed by default. After installing, click **Add ray tracing** in the installer. It downloads about 4 MB from GitHub at fixed versions, checks every file against a known hash before anything is copied, and puts them in `Bin64\reshade-shaders\Shaders\FrameWarpRT` and `Textures\FrameWarpRT`. **Remove ray tracing** takes them out again, and Uninstall removes them too.
 
-It starts off. Turn it on in game with F3 > Ray tracing. You can pick bounce light or reflections, the quality preset, strength and depth fade, live. The settings are kept in `settings\framewarp\fw_raytracing.ini`.
+It starts off every time BeamNG starts, and its effect files are kept renamed (`.fx.off`) until then, so ReShade doesn't build them while the game loads. Turn it on in game with F3 > Ray tracing once the map has loaded. The first time can take a minute while ReShade builds the effects. You can pick bounce light or reflections, the quality preset, strength and depth fade, live. The settings are kept in `settings\framewarp\fw_raytracing.ini`.
 
 Cost: expect roughly 10 to 25% fewer rendered frames at Medium on an RTX 5060 Ti or 5070, more at High and above. Frame generation then multiplies the lower rendered rate, so the picture on screen drops by a similar share.
 

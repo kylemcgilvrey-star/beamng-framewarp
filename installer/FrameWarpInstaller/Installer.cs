@@ -979,6 +979,7 @@ public class Installer
 				ui.Log("Restored your previous " + item3);
 			}
 		}
+		if (RayTracing.Installed(bin64)) RayTracing.Remove(bin64, manifest, ui.Log);
 		RayTracing.TidyFolders(bin64);
 		V3.TidyAfterUninstall(bin64, manifest.Has("file:ReShade.ini"), ui.Log);
 		string path4 = Path.Combine(bin64, "FrameWarpInstaller.manifest.txt");

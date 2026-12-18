@@ -892,7 +892,7 @@ internal class MainForm : Form, IInstallUi
 		{
 			return;
 		}
-		ConfirmDialog confirmDialog = new ConfirmDialog("Add ray tracing (optional)", "BeamNG has no ray tracing of its own. This adds NiceGuy Lighting, a free ReShade effect that traces rays through what's on screen for bounce light and reflections, steadied by Vortigern's motion vectors.\n\nIt starts off: turn it on in game with F3 > Ray tracing. Expect 10 to 25% fewer rendered frames. About 4 MB from GitHub. Experimental.", scale, "Add it", "About the shaders", delegate
+		ConfirmDialog confirmDialog = new ConfirmDialog("Add ray tracing (optional)", "BeamNG has no ray tracing of its own. This adds NiceGuy Lighting, a free ReShade effect that traces rays through what's on screen for bounce light and reflections, steadied by Vortigern's motion vectors.\n\nIt starts off each time you start BeamNG: turn it on in game with F3 > Ray tracing once the map has loaded. Expect 10 to 25% fewer rendered frames. About 4 MB from GitHub. Experimental.", scale, "Add it", "About the shaders", delegate
 		{
 			try
 			{

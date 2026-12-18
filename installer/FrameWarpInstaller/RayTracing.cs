@@ -53,9 +53,28 @@ public static class RayTracing
 	public const string ShaderFolder = "reshade-shaders\\Shaders\\FrameWarpRT";
 	public const string TextureFolder = "reshade-shaders\\Textures\\FrameWarpRT";
 
+	// While ray tracing is off, the add-on keeps the two effect files renamed to .fx.off, so ReShade doesn't compile
+	// them while BeamNG loads. It renames them back when the player turns ray tracing on.
+	public const string Parked = ".off";
+	static bool Parks(RtFile f) => f.Target.EndsWith(".fx", StringComparison.OrdinalIgnoreCase);
+
+	// The file as it is on disk now: its own name, or the parked name.
+	static string OnDisk(string bin64, RtFile f)
+	{
+		string p = Path.Combine(bin64, f.Rel);
+		if (Parks(f) && !File.Exists(p) && File.Exists(p + Parked)) return p + Parked;
+		return p;
+	}
+
+	static bool HasEffect(string bin64, string name)
+	{
+		string p = Path.Combine(bin64, ShaderFolder, name);
+		return File.Exists(p) || File.Exists(p + Parked);
+	}
+
 	public static bool Installed(string bin64)
 	{
-		return bin64 != null && File.Exists(Path.Combine(bin64, ShaderFolder, "NGLighting.fx")) && File.Exists(Path.Combine(bin64, ShaderFolder, "vort_Motion.fx"));
+		return bin64 != null && HasEffect(bin64, "NGLighting.fx") && HasEffect(bin64, "vort_Motion.fx");
 	}
 
 	public static long DownloadBytes => 3610954 + 262548 + 120000;
@@ -72,7 +91,7 @@ public static class RayTracing
 	{
 		foreach (RtFile f in Files)
 		{
-			string p = Path.Combine(bin64, f.Rel);
+			string p = OnDisk(bin64, f);
 			if (!File.Exists(p) || !string.Equals(Hash(p), f.Sha256, StringComparison.OrdinalIgnoreCase)) return false;
 		}
 		return true;
@@ -102,7 +121,17 @@ public static class RayTracing
 		{
 			string dest = Path.Combine(bin64, f.Rel);
 			Directory.CreateDirectory(Path.GetDirectoryName(dest));
-			File.Copy(local, dest, overwrite: true);
+			if (Parks(f))
+			{
+				// Parked from the start, so the next BeamNG start doesn't compile it.
+				if (File.Exists(dest)) File.Delete(dest);
+				File.Copy(local, dest + Parked, overwrite: true);
+				manifest.Add("file:" + f.Rel + Parked);
+			}
+			else
+			{
+				File.Copy(local, dest, overwrite: true);
+			}
 			manifest.Add("file:" + f.Rel);
 		}
 		EnsureSearchPaths(bin64, log);
@@ -163,12 +192,14 @@ public static class RayTracing
 			try
 			{
 				if (File.Exists(p)) File.Delete(p);
+				if (Parks(f) && File.Exists(p + Parked)) File.Delete(p + Parked);
 			}
 			catch (Exception ex)
 			{
 				log("Couldn't remove " + f.Target + " (" + ex.Message + ")");
 			}
 			manifest.Remove("file:" + f.Rel);
+			manifest.Remove("file:" + f.Rel + Parked);
 		}
 		TidyFolders(bin64);
 		log("Ray tracing removed");

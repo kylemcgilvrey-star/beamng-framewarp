@@ -34,7 +34,7 @@ extern "C" __declspec(dllexport) const char* DESCRIPTION =
 
 namespace {
 
-constexpr const char* kHubVersion = "3.0.9";
+constexpr const char* kHubVersion = "3.0.10";
 
 // ------------------------------------------------------------------------------------------------
 // Reflex2Warp settings layouts
@@ -435,9 +435,30 @@ std::string g_rt_note = "not installed";  // guarded by g_rt_mutex
 
 // In the BeamNG user folder, so a reinstall (which rewrites FrameWarpHub.ini) keeps the choice.
 std::wstring hub_ini() { return g_fwdir + L"\\fw_raytracing.ini"; }
+std::wstring rt_dir() { return g_bin64 + L"reshade-shaders\\Shaders\\FrameWarpRT\\"; }
+const wchar_t* const kRtEffects[] = {L"NGLighting.fx", L"vort_Motion.fx"};
 bool rt_files_present() {
-    const std::wstring d = g_bin64 + L"reshade-shaders\\Shaders\\FrameWarpRT\\";
-    return exists(d + L"NGLighting.fx") && exists(d + L"vort_Motion.fx");
+    const std::wstring d = rt_dir();
+    for (const wchar_t* fx : kRtEffects)
+        if (!exists(d + fx) && !exists(d + fx + L".off")) return false;
+    return true;
+}
+// While ray tracing is off, the two effect files are kept as .fx.off, so ReShade doesn't compile them while BeamNG
+// loads (3.0.9 let it, and the game could stay on a black loading screen). They're renamed back, and the effects
+// reloaded, only when the player turns ray tracing on. Returns true if any file was renamed.
+std::atomic<bool> g_rt_active{false};  // the .fx names are in place for ReShade
+bool rt_park(bool park) {
+    const std::wstring d = rt_dir();
+    bool changed = false;
+    for (const wchar_t* fx : kRtEffects) {
+        const std::wstring on = d + fx, off = on + L".off";
+        const std::wstring& from = park ? on : off;
+        const std::wstring& to = park ? off : on;
+        if (!exists(from)) continue;
+        if (exists(to)) DeleteFileW(to.c_str());
+        if (MoveFileExW(from.c_str(), to.c_str(), MOVEFILE_REPLACE_EXISTING)) changed = true;
+    }
+    return changed;
 }
 void rt_load() {
     const std::wstring ini = hub_ini();
@@ -446,7 +467,7 @@ void rt_load() {
         return v.empty() ? def : _wtof(v.c_str());
     };
     std::lock_guard<std::mutex> lock(g_rt_mutex);
-    g_rt.enabled = int(num(L"Enabled", 0)) != 0;
+    g_rt.enabled = 0;  // always starts off: it's turned on from the panel once the game has loaded
     g_rt.mode = int(num(L"Mode", 1)) != 0;
     g_rt.quality = std::max(0, std::min(4, int(num(L"Quality", 1))));
     g_rt.strength = std::max(0.0, std::min(3.0, num(L"Strength", 1.0)));
@@ -569,6 +590,26 @@ void on_reshade_present(reshade::api::effect_runtime* rt) {
     if (a->gen == gen && !retry) return;
     if (a->retry_at > 1 && !retry) return;
     if (!g_rt_installed && !want.enabled) { a->gen = gen; return; }  // nothing to look for
+    if (!want.enabled && !g_rt_active) {  // off and not loaded: nothing to switch
+        a->gen = gen;
+        g_rt_found = false;
+        g_rt_on = false;
+        std::lock_guard<std::mutex> lock(g_rt_mutex);
+        g_rt_note = "off";
+        return;
+    }
+    if (want.enabled && !g_rt_active) {
+        // First time on in this session: put the effect files back and have ReShade load them.
+        g_rt_active = true;
+        if (rt_park(false)) {
+            rt->reload_effect_next_frame(nullptr);
+            a->gen = gen;
+            a->retry_at = GetTickCount64() + 1000;
+            std::lock_guard<std::mutex> lock(g_rt_mutex);
+            g_rt_note = "loading the effects (the first time can take a minute)";
+            return;
+        }
+    }
     a->gen = gen;
     rt_apply(rt, *a, want);
 }
@@ -1015,6 +1056,7 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved) {
             g_layouts.push_back(make_layout("Reflex2Warp 0.6", kLayoutNext, std::size(kLayoutNext)));
             find_folders();
             rt_load();
+            rt_park(true);  // before ReShade looks for effects, which it does on the first frame
             g_rt_installed = rt_files_present();
             g_next_locate = GetTickCount64() + 1500;
             reshade::register_event<reshade::addon_event::present>(on_present);
