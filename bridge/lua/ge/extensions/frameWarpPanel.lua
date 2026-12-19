@@ -9,7 +9,7 @@
 local M = {}
 
 local TAG = 'FrameWarp'
-local VERSION = '3.0.16'
+local VERSION = '3.1.0'
 local DIR = '/settings/framewarp/'
 local STATUS_FILE = DIR .. 'fw_status.json'
 local REQUEST_FILE = DIR .. 'fw_request.json'
@@ -370,7 +370,10 @@ local function warpValue(o)
   return tonumber(v) or o.default
 end
 
--- Ray tracing gate (see M.setRt).
+-- Ray tracing gate (see M.setRt). 3.1 takes ray tracing out for now: every way of loading it crashed with DLSS frame
+-- generation on the owner's PC. The code stays for a later version; the tab is hidden and turning it on is refused.
+local RT_AVAILABLE = false
+M._setRtAvailable = function(v) RT_AVAILABLE = v and true or false end
 -- Frame generation as the game is running now (a change made in the panel applies at the next start).
 local function rtNeedsFgOff()
   if not dlssInstalled() then return false end
@@ -447,6 +450,8 @@ end
 -- ---------------------------------------------------------------------------------------------------------------
 local function keyName(vk)
   vk = tonumber(vk) or 0
+  -- Reflex2Warp's own key picker can save modifier keys in the bits above the key code (for example 376 = F9).
+  if vk > 0xFF then return keyName(vk % 256) .. ' (with modifier keys)' end
   if vk >= 0x70 and vk <= 0x87 then return 'F' .. (vk - 0x6F) end
   if vk == 0x24 then return 'Home' end
   if vk == 0x2D then return 'Insert' end
@@ -614,6 +619,7 @@ local function state()
       renderFps = tonumber(native.renderFps), outputFps = tonumber(native.outputFps),
       multiplier = tonumber(native.activeMultiplier), nrActive = native.nrActive == true,
     } or nil,
+    rtAvailable = RT_AVAILABLE,
     options = {dlss = dlss, warp = warp, rt = rtOpts, presets = presets, corners = CORNERS, overlayStyles = STYLES,
       lod = lod and lod.options() or {}, lodPresets = lod and lod.presets() or {}},
     prefs = {overlay = prefs.overlay, corner = prefs.corner, overlayStyle = prefs.overlayStyle, matchCap = prefs.matchCap, splitPause = prefs.splitPause},
@@ -715,6 +721,7 @@ end
 -- player has chosen to try again.
 local function rtBlockedReason(turningOn)
   if not turningOn then return nil end
+  if not RT_AVAILABLE then return 'Ray tracing is out in this version' end
   if not inLevel then return 'Load a map first: ray tracing can only be turned on while you drive' end
   if rtNeedsFgOff() then
     return 'With frame generation on, ray tracing has to load with the game. Turn on "Load it with the game" and '
@@ -1610,7 +1617,7 @@ local function drawWindow()
         if im.BeginTabItem('DLSS 5') then drawDlss(st); im.EndTabItem() end
         if im.BeginTabItem('Frame Warp') then drawWarp(st); im.EndTabItem() end
         if im.BeginTabItem('LOD') then drawLod(st, true); im.EndTabItem() end
-        if im.BeginTabItem('Ray tracing') then drawRt(st); im.EndTabItem() end
+        if RT_AVAILABLE and im.BeginTabItem('Ray tracing') then drawRt(st); im.EndTabItem() end
         if im.BeginTabItem('Overlay and keys') then drawSetup(st); im.EndTabItem() end
         im.EndTabBar()
       end
@@ -1618,7 +1625,7 @@ local function drawWindow()
       ui.colored(GREEN, 'DLSS 5'); drawDlss(st); ui.separator()
       ui.colored(GREEN, 'Frame Warp'); drawWarp(st); ui.separator()
       ui.colored(GREEN, 'LOD'); drawLod(st, true); ui.separator()
-      ui.colored(GREEN, 'Ray tracing'); drawRt(st); ui.separator()
+      if RT_AVAILABLE then ui.colored(GREEN, 'Ray tracing'); drawRt(st); ui.separator() end
       ui.colored(GREEN, 'Overlay and keys'); drawSetup(st)
     end
   end)

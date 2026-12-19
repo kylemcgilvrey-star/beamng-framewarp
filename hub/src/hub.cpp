@@ -35,7 +35,7 @@ extern "C" __declspec(dllexport) const char* DESCRIPTION =
 
 namespace {
 
-constexpr const char* kHubVersion = "3.0.16";
+constexpr const char* kHubVersion = "3.1.0";
 
 // ------------------------------------------------------------------------------------------------
 // Reflex2Warp settings layouts
@@ -101,7 +101,8 @@ Layout make_layout(const char* name, const Field* f, size_t n) {
 // Plausible ranges, used to recognise the block in memory (and to clamp what the panel asks for).
 struct Range { const char* key; double lo, hi; };
 const Range kRanges[] = {
-    {"ToggleKey", 0, 255}, {"CalibrateKey", 0, 255}, {"TraceKey", 0, 255},
+    // Keys can carry modifier bits above the key code (Reflex2Warp's key picker saves e.g. 376 = 0x178), so 0 to 0xFFFF.
+    {"ToggleKey", 0, 65535}, {"CalibrateKey", 0, 65535}, {"TraceKey", 0, 65535},
     {"PresentMode", 0, 1}, {"PresentFpsCap", 0, 2000}, {"LatencyReduction", 0, 1}, {"PresentQueuedFrames", 1, 3},
     {"SensitivityYaw", 0.00001, 100}, {"SensitivityPitch", 0.00001, 100}, {"Fov", 10, 179}, {"MaxAngle", 0.5, 90},
     {"PivotMode", 0, 2}, {"PivotDistance", 0, 1000}, {"PresentsAgo", 0, 8}, {"HudThreshold", 0, 1}, {"HudDilate", 0, 16},
@@ -297,6 +298,7 @@ bool validate(const uint8_t* p, const Layout& l) {
 }
 
 // Looks through Reflex2Warp's writable data for its Settings block. Returns false while it is not loaded.
+double read_field(const Layout& l, const uint8_t* p, int i);
 bool locate() {
     const HMODULE r2w = GetModuleHandleW(L"reflex2warp.addon64");
     if (!r2w) {
@@ -349,6 +351,75 @@ bool locate() {
                 ++matches;
                 found = p;
                 found_layout = &l;
+            }
+        }
+    }
+    if (matches == 0) {
+        // A Reflex2Warp version this hub doesn't know: Reflex2Warp writes its ini in the order its settings are
+        // declared, so build the layout from the ini's key order, and accept it only if exactly one place in
+        // memory holds (nearly) the same values as the ini.
+        // Built once per session: the hub may still point at these fields after this call.
+        static std::vector<std::string> names;
+        static std::vector<Field> fields;
+        static std::vector<std::string> values;
+        static Layout ini_layout;
+        static bool built = false;
+        std::string text;
+        if (!built && read_file(r2w_ini(), text)) {
+            bool in = false;
+            size_t i = 0;
+            while (i < text.size()) {
+                size_t e = text.find('\n', i);
+                if (e == std::string::npos) e = text.size();
+                std::string l = text.substr(i, e - i);
+                i = e + 1;
+                while (!l.empty() && (l.back() == '\r' || l.back() == ' ')) l.pop_back();
+                if (l.empty() || l[0] == ';') continue;
+                if (l[0] == '[') { in = l == "[Reflex2Warp]"; continue; }
+                if (!in) continue;
+                const size_t eq = l.find('=');
+                if (eq == std::string::npos) continue;
+                names.push_back(l.substr(0, eq));
+                values.push_back(l.substr(eq + 1));
+            }
+        }
+        const bool known_start = names.size() >= 8 && names[0] == "Enabled" && names[1] == "ToggleKey" && names[2] == "CalibrateKey" && names[3] == "TraceKey";
+        for (size_t k = 0; !built && known_start && k < names.size(); ++k) {
+            T t;
+            bool known = false;
+            for (const Field& f : kLayoutNext) if (names[k] == f.key) { t = f.type; known = true; }
+            for (const Field& f : kLayoutV05) if (!known && names[k] == f.key) { t = f.type; known = true; }
+            if (!known) t = values[k].find('.') != std::string::npos ? T::F : (values[k] == "0" || values[k] == "1") ? T::B : T::I;
+            fields.push_back({names[k].c_str(), t});
+        }
+        if (known_start) {
+            if (!built) ini_layout = make_layout("Reflex2Warp (layout read from Reflex2Warp.ini)", fields.data(), fields.size());
+            built = true;
+            sec = IMAGE_FIRST_SECTION(nt);
+            for (WORD s2 = 0; s2 < nt->FileHeader.NumberOfSections; ++s2, ++sec) {
+                const bool data = (sec->Characteristics & IMAGE_SCN_MEM_WRITE) && (sec->Characteristics & IMAGE_SCN_CNT_INITIALIZED_DATA) &&
+                                  !(sec->Characteristics & IMAGE_SCN_MEM_EXECUTE);
+                if (!data) continue;
+                uint8_t* begin = const_cast<uint8_t*>(base) + sec->VirtualAddress;
+                const size_t size = sec->Misc.VirtualSize;
+                for (size_t off = 0; off + ini_layout.size <= size; off += 4) {
+                    uint8_t* p = begin + off;
+                    if (p[0] > 1 || p[1] || p[2] || p[3]) continue;
+                    int k[3];
+                    std::memcpy(k, p + 4, 12);
+                    if (k[0] != keys[0] || k[1] != keys[1] || k[2] != keys[2]) continue;
+                    if (!validate(p, ini_layout)) continue;
+                    size_t same = 0;
+                    for (size_t f = 0; f < fields.size(); ++f) {
+                        const double v = read_field(ini_layout, p, int(f)), want = std::atof(values[f].c_str());
+                        if (std::fabs(v - want) <= 1e-4 * std::max(1.0, std::fabs(want))) ++same;
+                    }
+                    if (same * 10 >= fields.size() * 9) {  // a few may have changed since start (toggle key, calibration)
+                        ++matches;
+                        found = p;
+                        found_layout = &ini_layout;
+                    }
+                }
             }
         }
     }
@@ -583,7 +654,7 @@ bool rt_park(bool park) {
 }
 std::wstring rt_preload_path() { return g_fwdir + L"\\rt_preload.txt"; }
 // Run once per process (the add-on can load several times while the game creates its devices).
-void rt_preload_decide() {
+[[maybe_unused]] void rt_preload_decide() {
     const std::wstring path = rt_preload_path();
     const DWORD pid = GetCurrentProcessId();
     std::string text;
@@ -642,7 +713,7 @@ void rt_set(const std::string& key, double v) {
     const wchar_t* ini_key = nullptr;
     {
         std::lock_guard<std::mutex> lock(g_rt_mutex);
-        if (key == "RTEnabled") { g_rt.enabled = v != 0; ini_key = L"Enabled"; if (v != 0) g_rt_failed.clear(); }
+        if (key == "RTEnabled") { g_rt.enabled = 0; ini_key = L"Enabled"; v = 0; }  // 3.1: ray tracing is out for now
         else if (key == "RTMode") { g_rt.mode = v != 0; ini_key = L"Mode"; }
         else if (key == "RTQuality") { g_rt.quality = int(std::lround(v)); ini_key = L"Quality"; }
         else if (key == "RTStrength") { g_rt.strength = v; ini_key = L"Strength"; }
@@ -1436,8 +1507,11 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved) {
             // (3.0.9, 3.0.12 and 3.0.14, even with ReShade set to skip them) ended in a black or frozen window, with
             // Streamline reporting an exception on the first frames; every start with them renamed worked.
             g_rt_skip_mode = false;
-            rt_preload_decide();
-            rt_park(!g_rt_preload);
+            // 3.1: ray tracing is out for now. Never load it; keep any earlier copy renamed (the installer removes it).
+            DeleteFileW(rt_preload_path().c_str());
+            g_rt_preload = false;
+            g_rt_preload_wanted = false;
+            rt_park(true);
             g_rt_installed = rt_files_present();
             g_rt_active = false;
             g_next_locate = GetTickCount64() + 1500;

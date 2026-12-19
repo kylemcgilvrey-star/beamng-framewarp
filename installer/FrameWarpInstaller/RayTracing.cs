@@ -196,7 +196,7 @@ public static class RayTracing
 		if (changed)
 		{
 			File.WriteAllLines(preset, p, new UTF8Encoding(false));
-			log(removed ? "Took ray tracing out of ReShade's preset, so it can't start by itself" : "Set up ReShade's preset for ray tracing");
+			log(removed ? "Took ray tracing out of ReShade's preset, so it can't start by itself" : "Tidied ReShade's preset");
 		}
 	}
 

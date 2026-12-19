@@ -663,7 +663,7 @@ internal class MainForm : Form, IInstallUi
 		((Control)dlssLink).Visible = bin64 != null && !flag3 && Extras.DisabledLoader(bin64) == null && Extras.IsRtx50(Installer.Gpu);
 		((Control)shareLink).Visible = flag3;
 		bool rtIn = RayTracing.Installed(bin64);
-		((Control)rtLink).Visible = bin64 != null && flag2 && !rtIn;
+		((Control)rtLink).Visible = false;  // ray tracing is out for now; Reinstall removes an earlier copy
 		((Control)rtRemoveLink).Visible = rtIn;
 		((Control)finalsLink).Visible = !flag2;
 		statusText = (flag ? "Fix the red items above, then reopen this app or change the game folder." : (flag2 ? InstalledText() : "Takes about a minute. You'll scan one QR code with the Steam app."));

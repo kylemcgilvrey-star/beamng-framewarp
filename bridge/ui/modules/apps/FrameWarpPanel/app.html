@@ -129,7 +129,7 @@
       <div class="tab" ng-class="{sel: tab=='dlss'}" ng-click="tab='dlss'">DLSS 5</div>
       <div class="tab" ng-class="{sel: tab=='warp'}" ng-click="tab='warp'">Frame Warp</div>
       <div class="tab" ng-class="{sel: tab=='lod'}" ng-click="tab='lod'">LOD</div>
-      <div class="tab" ng-class="{sel: tab=='rt'}" ng-click="tab='rt'">Ray tracing</div>
+      <div class="tab" ng-if="st.rtAvailable" ng-class="{sel: tab=='rt'}" ng-click="tab='rt'">Ray tracing</div>
       <div class="tab" ng-class="{sel: tab=='guide'}" ng-click="tab='guide'">Overlay and keys</div>
     </div>
 
@@ -225,7 +225,7 @@
       </div>
 
       <!-- Ray tracing -->
-      <div ng-if="tab=='rt'">
+      <div ng-if="tab=='rt' && st.rtAvailable">
         <div class="row">
           <div class="line"><span class="name">Ray tracing</span><span class="val" ng-class="{warn: rtStatus().tone=='warn', dimv: rtStatus().tone=='off'}">{{rtStatus().text}}</span></div>
           <div class="help">BeamNG has no ray tracing of its own. This is NiceGuy Lighting, a ReShade effect that traces rays through what is on screen, so reflections fade near the edges and off-screen objects cast no light.</div>
