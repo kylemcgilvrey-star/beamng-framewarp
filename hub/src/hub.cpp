@@ -35,7 +35,7 @@ extern "C" __declspec(dllexport) const char* DESCRIPTION =
 
 namespace {
 
-constexpr const char* kHubVersion = "3.1.1";
+constexpr const char* kHubVersion = "3.1.2";
 
 // ------------------------------------------------------------------------------------------------
 // Reflex2Warp settings layouts
@@ -120,6 +120,7 @@ const char* const kWritable[] = {
     "Enabled", "PresentMode", "PresentFpsCap", "LatencyReduction", "PresentQueuedFrames",
     "WarpMovementThirdPerson", "ProtectCharacter", "SensitivityAuto", "MaxAngle", "SkipWhenCursorVisible",
     "HudEnable", "FrameGenerationSupport", "CleanWarp", "EdgeBlur", "FollowGameCamera",
+    "PresentLowLatencyQueue",      // Reflex2Warp rebuilds its presenter queue when this changes
     "SkipWhenCameraIgnoresMouse",  // v0.5 only; the newer layout has no such field and the request is dropped
 };
 bool writable(const char* key) {

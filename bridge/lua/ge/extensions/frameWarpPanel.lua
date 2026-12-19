@@ -9,7 +9,7 @@
 local M = {}
 
 local TAG = 'FrameWarp'
-local VERSION = '3.1.1'
+local VERSION = '3.1.2'
 local DIR = '/settings/framewarp/'
 local STATUS_FILE = DIR .. 'fw_status.json'
 local REQUEST_FILE = DIR .. 'fw_request.json'
@@ -68,6 +68,10 @@ local warp = {
     choices = {{1, 'Own presentation'}, {0, "In the game's frames"}}},
   {key = 'PresentFpsCap', kind = 'int', min = 0, max = 500, step = 5, label = 'Presentation fps cap', default = 0,
     zeroText = 'Display refresh', fmt = '%d fps', showIf = {'PresentMode', 1}},
+  {key = 'PresentLowLatencyQueue', kind = 'bool', label = 'Priority for Frame Warp on the GPU', default = true,
+    showIf = {'PresentMode', 1},
+    help = "Asks NVIDIA's driver to run Frame Warp's frames ahead of the game's. Without it, Frame Warp waits behind "
+      .. 'the game and misses refreshes, which shows as stutter when you turn the camera.'},
   {key = 'PresentQueuedFrames', kind = 'int', min = 1, max = 3, step = 1, label = 'Queued frames', default = 2, fmt = '%d',
     showIf = {'PresentMode', 1}, help = 'More frames absorb GPU hiccups; each one adds a refresh of delay'},
   {key = 'CleanWarp', kind = 'choice', label = 'Clean warp', default = 1,

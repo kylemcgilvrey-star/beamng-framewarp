@@ -10,7 +10,7 @@ namespace FrameWarpInstaller;
 // What changed in 3.0: the in-game panel (F3), keys that don't clash with BeamNG, and a pinned Reflex2Warp release.
 internal static class V3
 {
-	public const string AppVersion = "3.1.1";
+	public const string AppVersion = "3.1.2";
 
 	// The Reflex2Warp release the in-game panel's live settings are tested against.
 	public const string Reflex2WarpTag = "v0.5.0";
@@ -169,6 +169,17 @@ internal static class V3
 			Extras.IniSet(lines, "Reflex2Warp", "PresentLowLatencyQueue", "0");
 			Extras.IniSet(lines, "FrameWarpForBeamNG", "StabilityDefaults", "1");
 			log("Turned off the presenter's low-latency driver hint (a precaution against GPU resets)");
+		}
+		// 3.1.2: 3.0.4 turned the presenter's low-latency queue off as a GPU-reset precaution, but the resets went on with
+		// Frame Warp off, so it wasn't the cause. Without it the presenter waits behind the game on the GPU and misses
+		// refreshes (Reflex2Warp's README): turning the camera stutters. Put it back on once, and queue 2 frames ahead.
+		if (Get(lines, "FrameWarpForBeamNG", "PresenterDefaults312") == null)
+		{
+			Extras.IniSet(lines, "Reflex2Warp", "PresentLowLatencyQueue", "1");
+			double queued = ParseD(Get(lines, "Reflex2Warp", "PresentQueuedFrames"));
+			if (double.IsNaN(queued) || queued < 2) Extras.IniSet(lines, "Reflex2Warp", "PresentQueuedFrames", "2");
+			Extras.IniSet(lines, "FrameWarpForBeamNG", "PresenterDefaults312", "1");
+			log("Frame Warp gets GPU priority again and queues 2 frames ahead (smoother camera turns)");
 		}
 		File.WriteAllLines(ini, lines, Utf8);
 		return created;
