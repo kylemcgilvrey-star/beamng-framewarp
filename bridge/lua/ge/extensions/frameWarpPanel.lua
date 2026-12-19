@@ -9,7 +9,7 @@
 local M = {}
 
 local TAG = 'FrameWarp'
-local VERSION = '3.0.15'
+local VERSION = '3.0.16'
 local DIR = '/settings/framewarp/'
 local STATUS_FILE = DIR .. 'fw_status.json'
 local REQUEST_FILE = DIR .. 'fw_request.json'
@@ -44,6 +44,7 @@ local dlss = {
   {key = 'BeamNGNativeNRLibrary', kind = 'choice', label = 'Library', default = 0, parent = 'BeamNGNativeNR',
     choices = {{0, 'New - 310.9.16'}, {1, 'Old - 310.8.0'}}},
   {key = 'BeamNGNativeFG', kind = 'choice', label = 'Frame generation', default = 0,
+    help = 'Off applies at once. Turning it on applies the next time you start BeamNG, because turning it on mid-drive made the graphics card reset.',
     choices = {{0, 'Off'}, {2, '2x'}, {3, '3x'}, {4, '4x'}, {5, '5x'}, {6, '6x'}}},
   {key = 'BeamNGNativeFGMode', kind = 'choice', label = 'Frame generation mode', default = 0, parent = 'BeamNGNativeFG',
     choices = {{0, 'Fixed'}, {1, 'Dynamic'}, {2, 'Auto (legacy)'}}},
@@ -105,6 +106,8 @@ local rtOpts = {
     help = 'Change this if the lighting sits on the wrong things or the sky goes dark. The effects reload for a moment.'},
   {key = 'RTDepthUpsideDown', field = 'depthUpsideDown', kind = 'bool', label = 'Depth fix: upside down', default = false,
     help = 'Turn on if the lighting looks mirrored top to bottom.'},
+  {key = 'RTLoadWithGame', field = 'preloadWanted', kind = 'bool', label = 'Load it with the game', default = true,
+    help = 'Builds the ray tracing effects while BeamNG starts, so it can run with frame generation on. Applies at the next start. If a start with it doesn\'t get going, it switches itself off.'},
 }
 local rtByKey = {}
 for _, o in ipairs(rtOpts) do rtByKey[o.key] = o end
@@ -371,6 +374,7 @@ end
 -- Frame generation as the game is running now (a change made in the panel applies at the next start).
 local function rtNeedsFgOff()
   if not dlssInstalled() then return false end
+  if hub and hub.rt and hub.rt.preload == true then return false end  -- loaded with the game: no mid-game reload
   local ok, v = pcall(function() return settings.getValue('BeamNGNativeFG') end)
   return ok and (tonumber(v) or 1) > 1
 end
@@ -600,6 +604,8 @@ local function state()
       crashes = fresh and hub.rt ~= nil and tonumber(hub.rt.crashes) or 0,
       inLevel = inLevel,
       needsFgOff = rtNeedsFgOff(),
+      preload = fresh and hub.rt ~= nil and hub.rt.preload == true,
+      preloadFailed = fresh and hub.rt ~= nil and hub.rt.preloadFailed == true,
       failed = fresh and hub.rt ~= nil and type(hub.rt.failed) == 'string' and hub.rt.failed ~= '' and hub.rt.failed or nil,
       needsRetry = rtCrashInfo() ~= nil and not rtRetryOk,
       values = {},
@@ -645,15 +651,21 @@ end
 -- ---------------------------------------------------------------------------------------------------------------
 function M.requestState() push() end
 
--- Turning DLSS frame generation on or off while driving can hang the GPU (the driver resets it and BeamNG stops:
--- "The GPU stopped responding" in d3d12GpuCrashBreadcrumbs.cpp). So an on/off change is kept and written when the
--- game closes, to take effect at the next start; changing the multiplier while it is already on stays live.
+-- Turning DLSS frame generation back on while driving hung the GPU (the driver reset it and BeamNG stopped:
+-- "The GPU stopped responding" in d3d12GpuCrashBreadcrumbs.cpp). Turning it off live worked. So off applies at once,
+-- on is kept and written when the game closes, to take effect at the next start; multiplier changes stay live.
 local function fgIsOn(v) v = tonumber(v) or 1 return v > 1 end
 
 local function deferFg(value)
   value = math.floor((tonumber(value) or 1) + 0.5)
   local cur = settings.getValue('BeamNGNativeFG')
   if not fgIsOn(cur) == not fgIsOn(value) then return false end   -- not an on/off change
+  -- Turning it off works while you play. Turning it back on live made the graphics card reset (3.0.2), so that waits
+  -- for the next start.
+  if fgIsOn(cur) and not fgIsOn(value) then
+    if prefs.pendingFg ~= nil then prefs.pendingFg = nil; savePrefs() end
+    return false
+  end
   if prefs.pendingFg ~= nil and fgIsOn(prefs.pendingFg) == fgIsOn(value) then
     prefs.pendingFg = value
   elseif prefs.pendingFg ~= nil then
@@ -686,7 +698,11 @@ function M.setDlss(key, value)
     return
   end
   if key == 'BeamNGNativeFG' and prefs.pendingFg ~= nil then prefs.pendingFg = nil; savePrefs() end
-  if not setDlssValue(key, value) then log('W', TAG, 'Ignored DLSS 5 value for ' .. tostring(key)) end
+  local wasOn = key == 'BeamNGNativeFG' and fgIsOn(settings.getValue('BeamNGNativeFG'))
+  if not setDlssValue(key, value) then log('W', TAG, 'Ignored DLSS 5 value for ' .. tostring(key))
+  elseif wasOn and not fgIsOn(settings.getValue('BeamNGNativeFG')) then
+    say('Frame generation is off now. Turning it back on applies the next time you start BeamNG')
+  end
   push()
 end
 
@@ -701,8 +717,8 @@ local function rtBlockedReason(turningOn)
   if not turningOn then return nil end
   if not inLevel then return 'Load a map first: ray tracing can only be turned on while you drive' end
   if rtNeedsFgOff() then
-    return 'Ray tracing needs DLSS frame generation off. Every try with frame generation on closed the game. '
-      .. 'Turn frame generation off in the DLSS 5 tab, restart BeamNG, then turn ray tracing on'
+    return 'With frame generation on, ray tracing has to load with the game. Turn on "Load it with the game" and '
+      .. 'restart BeamNG, or turn frame generation off in the DLSS 5 tab (that applies at once)'
   end
   if rtCrashInfo() and not rtRetryOk then return 'Ray tracing closed the game last time. Press "Try again at Low quality" first' end
   return nil
@@ -734,7 +750,7 @@ end
 
 function M.resetRt()
   for _, o in ipairs(rtOpts) do
-    if o.key ~= 'RTEnabled' then pending[o.key] = {value = o.default, at = now()} end
+    if o.key ~= 'RTEnabled' and o.key ~= 'RTLoadWithGame' then pending[o.key] = {value = o.default, at = now()} end
   end
   sendRequest()
   push()
@@ -1262,6 +1278,7 @@ local GROUPS_WARP = {
 local GROUPS_RT = {
   {title = 'Ray-traced lighting', keys = {'RTEnabled', 'RTMode', 'RTQuality', 'RTStrength', 'RTDepthFade'}, open = true},
   {title = 'Depth fixes and check view', keys = {'RTDebug', 'RTDepthReversed', 'RTDepthUpsideDown'}},
+  {title = 'Starting with the game', keys = {'RTLoadWithGame'}},
 }
 
 local function rtStatusText(r)
@@ -1271,7 +1288,7 @@ local function rtStatusText(r)
   if r.values.RTEnabled and r.note and r.note ~= 'off' then return r.note, 'warn' end
   if r.crash then return 'Closed the game last time', 'warn' end
   if r.failed then return 'Switched itself off', 'warn' end
-  if r.needsFgOff then return 'Off (needs frame generation off)', 'off' end
+  if r.needsFgOff then return 'Off (see below)', 'off' end
   if not r.inLevel then return 'Off (load a map to use it)', 'off' end
   return 'Off', 'off'
 end
@@ -1402,9 +1419,11 @@ local function drawRt(st)
     ui.colored(ORANGE, 'It switched itself off: ' .. r.failed .. '.')
     ui.spacing()
   elseif r.needsFgOff then
-    ui.colored(ORANGE, 'Needs DLSS frame generation off.')
-    ui.dimWrapped('Every try with frame generation on closed the game. Turn frame generation off in the DLSS 5 tab, '
-      .. 'restart BeamNG, then turn ray tracing on in a map.')
+    ui.colored(ORANGE, r.preloadFailed and 'Loading it with the game stopped BeamNG from starting, so that is off again.'
+      or 'With frame generation on, ray tracing has to load with the game.')
+    ui.dimWrapped(r.preloadFailed
+      and 'Turn frame generation off in the DLSS 5 tab (that applies at once), then turn ray tracing on in a map.'
+      or 'Turn on "Load it with the game" below and restart BeamNG. Or turn frame generation off in the DLSS 5 tab, which applies at once.')
     ui.spacing()
   elseif not r.inLevel then
     ui.dimWrapped('Load a map to turn it on. Menus have no 3D scene for it to trace.')

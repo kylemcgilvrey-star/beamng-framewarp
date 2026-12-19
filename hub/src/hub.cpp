@@ -35,7 +35,7 @@ extern "C" __declspec(dllexport) const char* DESCRIPTION =
 
 namespace {
 
-constexpr const char* kHubVersion = "3.0.15";
+constexpr const char* kHubVersion = "3.0.16";
 
 // ------------------------------------------------------------------------------------------------
 // Reflex2Warp settings layouts
@@ -421,7 +421,7 @@ struct RtState {
 struct RtKey { const char* key; double lo, hi; };
 const RtKey kRtKeys[] = {
     {"RTEnabled", 0, 1}, {"RTMode", 0, 1}, {"RTQuality", 0, 4}, {"RTStrength", 0, 3}, {"RTDepthFade", 0, 1},
-    {"RTDebug", 0, 1}, {"RTDepthReversed", 0, 1}, {"RTDepthUpsideDown", 0, 1},
+    {"RTDebug", 0, 1}, {"RTDepthReversed", 0, 1}, {"RTDepthUpsideDown", 0, 1}, {"RTLoadWithGame", 0, 1},
 };
 const RtKey* rt_key(const char* key) {
     for (const RtKey& k : kRtKeys)
@@ -437,7 +437,14 @@ std::string g_rt_crash;                  // what was being turned on when the ga
 std::string g_rt_fault;                  // the last crash the recorder saw that time, e.g. "0xC0000005 in nvwgf2umx.dll+0x1A2B3C"
 std::string g_rt_failed;                 // why it was last switched off by itself (guarded by g_rt_mutex)
 int g_rt_crashes = 0;                    // times in a row ray tracing has closed the game (fw_raytracing.ini Crashes)
-bool g_rt_skip_mode = false;             // ReShade skips effects that are off, so the two can stay in place and load one at a time
+bool g_rt_skip_mode = false;
+// "Load with the game": the effect files stay in place at start, so ReShade builds them with the others while BeamNG
+// starts, and turning ray tracing on only switches them on (no reload of every effect, which crashed with frame
+// generation). A start where that stopped BeamNG is caught by rt_preload.txt and the next start goes back to renamed.
+bool g_rt_preload = false;               // this session
+bool g_rt_preload_failed = false;        // the last start with them loaded didn't get going, so it's off now
+bool g_rt_preload_wanted = true;         // the player's choice (fw_raytracing.ini LoadWithGame)
+std::atomic<bool> g_rt_preload_ok{false};             // ReShade skips effects that are off, so the two can stay in place and load one at a time
 // What ray tracing is doing right now, for the crash recorder (plain buffers: it runs while the game is crashing).
 char g_rt_step[128] = "turning ray tracing on";
 wchar_t g_crash_path[MAX_PATH] = {};
@@ -574,6 +581,28 @@ bool rt_park(bool park) {
     }
     return changed;
 }
+std::wstring rt_preload_path() { return g_fwdir + L"\\rt_preload.txt"; }
+// Run once per process (the add-on can load several times while the game creates its devices).
+void rt_preload_decide() {
+    const std::wstring path = rt_preload_path();
+    const DWORD pid = GetCurrentProcessId();
+    std::string text;
+    if (exists(path) && read_file(path, text)) {
+        const DWORD was = DWORD(std::strtoul(text.c_str(), nullptr, 10));
+        if (was == pid) { g_rt_preload = true; return; }  // this game, loaded again
+        // A start with the effects in place never got 15 seconds in: go back to keeping them renamed.
+        DeleteFileW(path.c_str());
+        g_rt_preload_failed = true;
+        g_rt_preload_wanted = false;
+        WritePrivateProfileStringW(L"RayTracing", L"LoadWithGame", L"0", hub_ini().c_str());
+        log(reshade::log::level::warning, "ray tracing: the last start with its effects loaded with the game didn't get going, so they stay renamed at start again");
+    }
+    if (!g_rt_preload_wanted || !rt_files_present()) return;
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "%lu", static_cast<unsigned long>(pid));
+    if (write_file_atomic(path, buf)) g_rt_preload = true;
+}
+
 void rt_load() {
     const std::wstring ini = hub_ini();
     auto num = [&](const wchar_t* k, double def) {
@@ -591,6 +620,7 @@ void rt_load() {
     g_rt.upside = int(num(L"DepthUpsideDown", 0)) != 0;
     std::swprintf(g_crash_path, MAX_PATH, L"%ls\\fw_crash.txt", g_fwdir.c_str());
     g_rt_crashes = std::max(0, int(num(L"Crashes", 0)));
+    g_rt_preload_wanted = int(num(L"LoadWithGame", 1)) != 0;
     g_rt_crash = rt_guard_read();
     std::vector<std::string> faults;
     g_rt_fault = crash_read_last(faults);
@@ -620,6 +650,7 @@ void rt_set(const std::string& key, double v) {
         else if (key == "RTDebug") { g_rt.debug = v != 0; }
         else if (key == "RTDepthReversed") { g_rt.reversed = v != 0; ini_key = L"DepthReversed"; }
         else if (key == "RTDepthUpsideDown") { g_rt.upside = v != 0; ini_key = L"DepthUpsideDown"; }
+        else if (key == "RTLoadWithGame") { g_rt_preload_wanted = v != 0; ini_key = L"LoadWithGame"; }
         ++g_rt_gen;
     }
     if (ini_key) {
@@ -884,6 +915,19 @@ void rt_check_device(reshade::api::effect_runtime* rt) {
 
 void on_reshade_present(reshade::api::effect_runtime* rt) {
     if (!rt) return;
+    if (g_rt_preload && !g_rt_preload_ok) {
+        // Passive: count frames only. After 15 seconds and 600 frames the start with the effects in place worked.
+        static ULONGLONG first = 0;
+        static unsigned frames = 0;
+        const ULONGLONG t = GetTickCount64();
+        if (!first) first = t;
+        if (++frames >= 600 && t - first >= 15000) {
+            g_rt_preload_ok = true;
+            DeleteFileW(rt_preload_path().c_str());
+            log(reshade::log::level::info, "ray tracing: BeamNG started fine with its effects loaded");
+        }
+        return;  // touch nothing of ReShade's until then
+    }
     rt_check_device(rt);
     RtState want;
     long long gen;
@@ -912,6 +956,12 @@ void on_reshade_present(reshade::api::effect_runtime* rt) {
         std::lock_guard<std::mutex> lock(g_rt_mutex);
         g_rt_note = "off";
         return;
+    }
+    if (want.enabled && !g_rt_active && g_rt_preload) {
+        g_rt_active = true;  // already loaded with the game: just switch them on, in steps
+        g_rt_watch = true;
+        DeleteFileW(g_crash_path);
+        g_crash_seq = 0;
     }
     if (want.enabled && !g_rt_active) {
         // First time on in this session: put the files back and have ReShade load them. The panel allows this only
@@ -1262,10 +1312,11 @@ void write_status(double fps) {
                       g_rt_installed ? "true" : "false", g_rt_found ? "true" : "false", g_rt_on ? "true" : "false",
                       g_rt.enabled ? "true" : "false", g_rt.mode, g_rt.quality, g_rt.strength);
         s += line;
-        std::snprintf(line, sizeof(line), "\"depthFade\":%.3g,\"debug\":%s,\"depthReversed\":%s,\"depthUpsideDown\":%s,\"crash\":\"%s\",\"fault\":\"%s\",\"crashes\":%d,\"skipMode\":%s,\"failed\":\"%s\",\"note\":\"%s\"},\n",
+        std::snprintf(line, sizeof(line), "\"depthFade\":%.3g,\"debug\":%s,\"depthReversed\":%s,\"depthUpsideDown\":%s,\"crash\":\"%s\",\"fault\":\"%s\",\"crashes\":%d,\"skipMode\":%s,\"preload\":%s,\"preloadWanted\":%s,\"preloadFailed\":%s,\"failed\":\"%s\",\"note\":\"%s\"},\n",
                       g_rt.depthfade, g_rt.debug ? "true" : "false", g_rt.reversed ? "true" : "false", g_rt.upside ? "true" : "false",
                       json_escape(g_rt_crash).c_str(), json_escape(g_rt_fault).c_str(), g_rt_crashes, g_rt_skip_mode ? "true" : "false",
-                      json_escape(g_rt_failed).c_str(), json_escape(note).c_str());
+                      (g_rt_preload && g_rt_preload_ok) ? "true" : "false", g_rt_preload_wanted ? "true" : "false",
+                      g_rt_preload_failed ? "true" : "false", json_escape(g_rt_failed).c_str(), json_escape(note).c_str());
         s += line;
     }
 
@@ -1385,7 +1436,8 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved) {
             // (3.0.9, 3.0.12 and 3.0.14, even with ReShade set to skip them) ended in a black or frozen window, with
             // Streamline reporting an exception on the first frames; every start with them renamed worked.
             g_rt_skip_mode = false;
-            rt_park(true);
+            rt_preload_decide();
+            rt_park(!g_rt_preload);
             g_rt_installed = rt_files_present();
             g_rt_active = false;
             g_next_locate = GetTickCount64() + 1500;
@@ -1397,7 +1449,10 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved) {
             reshade::register_event<reshade::addon_event::destroy_effect_runtime>(on_destroy_effect_runtime);
             // No thread here: it starts on the first present, outside the loader lock.
             log(reshade::log::level::info, "version %s, BeamNG user folder %s", kHubVersion, utf8(g_user).c_str());
-            if (g_rt_installed) log(reshade::log::level::info, "ray tracing is installed and off; its files stay renamed until it's turned on");
+            if (g_rt_installed)
+                log(reshade::log::level::info, "ray tracing is installed and off; %s", g_rt_preload
+                    ? "its effects load with the game and stay off until it's turned on"
+                    : "its files stay renamed until it's turned on");
             break;
         case DLL_PROCESS_DETACH:
             if (reserved) break;  // the process is ending: threads are already gone
