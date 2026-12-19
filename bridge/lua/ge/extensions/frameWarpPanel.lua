@@ -9,7 +9,7 @@
 local M = {}
 
 local TAG = 'FrameWarp'
-local VERSION = '3.1.2'
+local VERSION = '3.1.3'
 local DIR = '/settings/framewarp/'
 local STATUS_FILE = DIR .. 'fw_status.json'
 local REQUEST_FILE = DIR .. 'fw_request.json'
@@ -83,10 +83,11 @@ local warp = {
   {key = 'ProtectCharacter', kind = 'bool', label = 'Keep the car steady in chase view', default = true},
   {key = 'HudEnable', kind = 'bool', label = 'Keep the HUD still', default = true},
   {key = 'FrameGenerationSupport', kind = 'bool', label = 'Warp generated frames', default = true},
-  {key = 'SkipWhenCursorVisible', kind = 'bool', label = 'Pause while the mouse cursor shows', default = true},
+  {key = 'SkipWhenCursorVisible', kind = 'bool', label = 'Pause while the mouse cursor shows', default = false,
+    help = 'Off for BeamNG: it shows the mouse cursor while you turn the camera, so this paused Frame Warp every few '
+      .. "seconds and made mouse look stutter. Menus still pause it, because the camera doesn't follow the mouse there."},
   {key = 'SkipWhenCameraIgnoresMouse', kind = 'bool', label = "Pause when the camera doesn't follow the mouse", default = true,
-    help = 'Keeps Frame Warp from turning the picture in menus. If Frame Warp keeps dropping out while you look around, '
-      .. 'turn this off: BeamNG menus show the mouse cursor, which pauses it anyway.'},
+    help = 'Keeps Frame Warp from turning the picture in menus. Keep this on while the cursor pause above is off.'},
   {key = 'FollowGameCamera', kind = 'bool', label = 'Follow the game camera (controller and wheel)', default = true,
     help = 'Controller and wheel turns are warped by following the camera BeamNG draws. Keep this on.'},
 }
@@ -1293,8 +1294,8 @@ local GROUPS_DLSS = {
 }
 local GROUPS_WARP = {
   {title = 'Essentials', keys = {'Enabled', 'LatencyReduction', 'CleanWarp', 'EdgeBlur', 'FollowGameCamera'}, open = true},
-  {title = 'Chase camera and HUD', keys = {'ProtectCharacter', 'WarpMovementThirdPerson', 'HudEnable', 'SkipWhenCursorVisible'}},
-  {title = 'Advanced', keys = {'PresentMode', 'PresentFpsCap', 'PresentQueuedFrames', 'MaxAngle', 'FrameGenerationSupport'}},
+  {title = 'Chase camera and HUD', keys = {'ProtectCharacter', 'WarpMovementThirdPerson', 'HudEnable', 'SkipWhenCursorVisible', 'SkipWhenCameraIgnoresMouse'}},
+  {title = 'Advanced', keys = {'PresentMode', 'PresentFpsCap', 'PresentLowLatencyQueue', 'PresentQueuedFrames', 'MaxAngle', 'FrameGenerationSupport'}},
 }
 
 local GROUPS_RT = {

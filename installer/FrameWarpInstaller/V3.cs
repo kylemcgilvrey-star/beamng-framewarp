@@ -10,7 +10,7 @@ namespace FrameWarpInstaller;
 // What changed in 3.0: the in-game panel (F3), keys that don't clash with BeamNG, and a pinned Reflex2Warp release.
 internal static class V3
 {
-	public const string AppVersion = "3.1.2";
+	public const string AppVersion = "3.1.3";
 
 	// The Reflex2Warp release the in-game panel's live settings are tested against.
 	public const string Reflex2WarpTag = "v0.5.0";
@@ -180,6 +180,17 @@ internal static class V3
 			if (double.IsNaN(queued) || queued < 2) Extras.IniSet(lines, "Reflex2Warp", "PresentQueuedFrames", "2");
 			Extras.IniSet(lines, "FrameWarpForBeamNG", "PresenterDefaults312", "1");
 			log("Frame Warp gets GPU priority again and queues 2 frames ahead (smoother camera turns)");
+		}
+		// 3.1.3: BeamNG shows the Windows cursor while the camera turns with the mouse, so "pause while a cursor is visible"
+		// hid Frame Warp's presentation every few seconds and rebuilt its swap chain each time (the owner's ReShade.log:
+		// "own presentation hidden: mouse cursor visible" right after "turns with the mouse"). Off once; menus are still
+		// covered by SkipWhenCameraIgnoresMouse, which is put back on.
+		if (Get(lines, "FrameWarpForBeamNG", "CursorDefaults313") == null)
+		{
+			Extras.IniSet(lines, "Reflex2Warp", "SkipWhenCursorVisible", "0");
+			Extras.IniSet(lines, "Reflex2Warp", "SkipWhenCameraIgnoresMouse", "1");
+			Extras.IniSet(lines, "FrameWarpForBeamNG", "CursorDefaults313", "1");
+			log("Frame Warp no longer pauses when BeamNG shows its cursor (that made mouse look stutter)");
 		}
 		File.WriteAllLines(ini, lines, Utf8);
 		return created;
