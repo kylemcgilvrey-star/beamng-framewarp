@@ -10,7 +10,7 @@ namespace FrameWarpInstaller;
 // What changed in 3.0: the in-game panel (F3), keys that don't clash with BeamNG, and a pinned Reflex2Warp release.
 internal static class V3
 {
-	public const string AppVersion = "3.1.0";
+	public const string AppVersion = "3.1.1";
 
 	// The Reflex2Warp release the in-game panel's live settings are tested against.
 	public const string Reflex2WarpTag = "v0.5.0";
@@ -140,6 +140,28 @@ internal static class V3
 			Extras.IniSet(lines, "Reflex2Warp", "ToggleKey", ToggleKey.ToString());
 			log("Frame Warp on/off moved to F4 (BeamNG uses F8 for its camera)");
 		}
+		// 3.1.1: Reflex2Warp v0.5 ignores any key code above 255, so a code with modifier bits (e.g. 376) leaves the
+		// key dead. Put such keys back on F4 and F9.
+		if (!UsableKey(Get(lines, "Reflex2Warp", "ToggleKey")))
+		{
+			Extras.IniSet(lines, "Reflex2Warp", "ToggleKey", ToggleKey.ToString());
+			log("Frame Warp on/off put back on F4 (the saved key couldn't work)");
+		}
+		string calibrate = Get(lines, "Reflex2Warp", "CalibrateKey");
+		if (calibrate != null && !UsableKey(calibrate))
+		{
+			Extras.IniSet(lines, "Reflex2Warp", "CalibrateKey", CalibrateKey.ToString());
+			log("Calibrate put back on F9 (the saved key couldn't work)");
+		}
+		// 3.1.1: the calmest edges. Edge fill at its maximum mirrors scenery into the uncovered edges and "prefer clean
+		// warp for small turns" adds delay; both made turns look mushy. Changed once; a later choice in the panel stays.
+		if (Get(lines, "FrameWarpForBeamNG", "WarpDefaults311") == null)
+		{
+			if (ParseD(Get(lines, "Reflex2Warp", "EdgeBlur")) > 1.0) Extras.IniSet(lines, "Reflex2Warp", "EdgeBlur", "1");
+			if (ParseD(Get(lines, "Reflex2Warp", "CleanWarp")) == 2) Extras.IniSet(lines, "Reflex2Warp", "CleanWarp", "1");
+			Extras.IniSet(lines, "FrameWarpForBeamNG", "WarpDefaults311", "1");
+			log("Frame Warp edge settings set to their defaults (Edge fill 1.0, Clean warp Auto)");
+		}
 		// 3.0.4: the presenter's low-latency queue uses a reserved NVIDIA driver call. Turn it off once, as a
 		// precaution against the driver resetting the GPU; a player who turns it back on in ReShade keeps it.
 		if (Get(lines, "FrameWarpForBeamNG", "StabilityDefaults") == null)
@@ -206,6 +228,21 @@ internal static class V3
 		}
 	}
 
+	public const int CalibrateKey = 0x78;  // F9: Reflex2Warp's default
+
+	static bool UsableKey(string v)
+	{
+		int k;
+		return v != null && int.TryParse(v.Trim(), out k) && k >= 1 && k <= 255;
+	}
+
+	static double ParseD(string v)
+	{
+		double d;
+		return v != null && double.TryParse(v.Trim(), System.Globalization.NumberStyles.Float,
+			System.Globalization.CultureInfo.InvariantCulture, out d) ? d : double.NaN;
+	}
+
 	public static string Get(IEnumerable<string> lines, string section, string key)
 	{
 		foreach (var (k, v) in Section(lines, section))
@@ -218,7 +255,7 @@ internal static class V3
 		return null;
 	}
 
-	// "3.1.0" from a GitHub release's tag ("v3.1.0"); null when it can't be read.
+	// "3.1.1" from a GitHub release's tag ("v3.1.1"); null when it can't be read.
 	public static Version ParseTag(string json)
 	{
 		Match m = Regex.Match(json ?? "", "\"tag_name\"\\s*:\\s*\"v?([0-9]+(?:\\.[0-9]+){1,3})");

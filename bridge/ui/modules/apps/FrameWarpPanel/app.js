@@ -151,7 +151,7 @@ angular.module('beamng.apps')
       scope.capText = function () {
         var c = (scope.st && scope.st.cap) || {};
         if (c.why === 'dynamic') return 'Not capping: in Dynamic and Auto frame generation, DLSS picks the multiplier itself, and a cap would push it to the highest one. Pick Fixed to use this.';
-        if (c.why === 'low') return 'Not capping: ' + c.mult + 'x on a ' + c.refresh + ' Hz display would leave fewer than 60 rendered fps, which smears edges and adds lag. Pick a lower multiplier to use this.';
+        if (c.why === 'low') return 'Not capping: ' + c.mult + 'x on a ' + c.refresh + ' Hz display would leave fewer than 30 rendered fps, which smears edges and adds lag. Pick a lower multiplier to use this.';
         if (!c.target) return 'With frame generation on, caps the rendered frame rate so the generated frames fit your display. Less GPU load and heat, no frames you would see are lost.';
         var line = c.target + ' fps x ' + c.mult + 'x = ' + (c.target * c.mult) + ' of your ' + c.refresh + ' Hz.';
         if (!c.supported) return 'Set Limit frame rate to ' + c.target + ' in Options > Graphics: ' + line;

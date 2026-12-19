@@ -9,7 +9,7 @@
 local M = {}
 
 local TAG = 'FrameWarp'
-local VERSION = '3.1.0'
+local VERSION = '3.1.1'
 local DIR = '/settings/framewarp/'
 local STATUS_FILE = DIR .. 'fw_status.json'
 local REQUEST_FILE = DIR .. 'fw_request.json'
@@ -80,6 +80,9 @@ local warp = {
   {key = 'HudEnable', kind = 'bool', label = 'Keep the HUD still', default = true},
   {key = 'FrameGenerationSupport', kind = 'bool', label = 'Warp generated frames', default = true},
   {key = 'SkipWhenCursorVisible', kind = 'bool', label = 'Pause while the mouse cursor shows', default = true},
+  {key = 'SkipWhenCameraIgnoresMouse', kind = 'bool', label = "Pause when the camera doesn't follow the mouse", default = true,
+    help = 'Keeps Frame Warp from turning the picture in menus. If Frame Warp keeps dropping out while you look around, '
+      .. 'turn this off: BeamNG menus show the mouse cursor, which pauses it anyway.'},
   {key = 'FollowGameCamera', kind = 'bool', label = 'Follow the game camera (controller and wheel)', default = true,
     help = 'Controller and wheel turns are warped by following the camera BeamNG draws. Keep this on.'},
 }
@@ -303,7 +306,10 @@ local function restoreCap()
   log('I', TAG, 'Frame limit put back to ' .. tostring(b.enabled and b.value or 'off'))
 end
 
-local MIN_CAP_FPS = 60
+-- Reflex2Warp's own advice: cap the game so rendered fps x multiplier matches the refresh rate (40 x 6 at 240 Hz). Uncapped,
+-- the GPU stays fully busy, Frame Warp's presenter misses refreshes and turning the camera stutters. 3.1.0 and earlier
+-- left the game uncapped whenever that cap was under 60, which is exactly the low-fps case that stutters most.
+local MIN_CAP_FPS = 30
 local function updateCap(dt)
   capTimer = capTimer + (dt or 0)
   if capTimer < 2 then return end
@@ -320,7 +326,7 @@ local function updateCap(dt)
   if active and active > 1 and mode ~= 0 then why = 'dynamic'
   elseif hz and hz > 0 and active and active > 1 and picked > 1 then
     target = math.floor(hz * 0.97 / picked)
-    -- Below 60 rendered fps, frame generation and Frame Warp smear and the game reacts late: never cap that low.
+    -- Under 30 the cap would cost more in reaction time than it gains in smoothness.
     if target < MIN_CAP_FPS then target, why = nil, 'low' end
   end
   capInfo = {refresh = hz, mult = picked > 1 and math.floor(picked + 0.5) or (active and math.floor(active + 0.5)),
@@ -547,7 +553,11 @@ local function perf(st)
   end
   -- Frame generation and Frame Warp both make up frames from the rendered ones: with few rendered frames the
   -- made-up ones show it, most of all at the screen edges a turn uncovers.
-  if p.fgOn and p.baseFps and p.baseFps < 50 then
+  p.exclusiveFs = h.exclusiveFullscreen == true
+  if p.exclusiveFs and p.warpOn and tonumber(st.warp.values.PresentMode) ~= 0 then
+    p.smearHint = 'BeamNG is in exclusive fullscreen. Frame Warp draws on top of the game and stutters there: set '
+      .. 'Display mode to Borderless in Options > Graphics.'
+  elseif p.fgOn and p.baseFps and p.baseFps < 50 then
     p.baseLow = true
     p.smearHint = string.format('Only %d rendered fps with %s frame generation: edges smear and the car reacts late. '
       .. '"Clean up edges" sets frame generation to 2x Fixed and Frame Warp to its calmest settings.', p.baseFps, p.fg)
@@ -585,6 +595,7 @@ local function state()
       runtimeNextToDlss = hub and hub.latewarpNextToDlss,   -- nil with a hub older than 3.0.3
       vramUsedMB = hub and tonumber(hub.vramUsedMB),         -- nil with a hub older than 3.0.4
       vramBudgetMB = hub and tonumber(hub.vramBudgetMB),
+      exclusiveFullscreen = fresh and hub and hub.exclusiveFullscreen == true or nil,  -- hub 3.1.1 and later
       lodKey = hub and lodKeyText() or 'Ctrl+F3',
       live = fresh and hub.live == true,
       liveReason = hub and hub.liveReason or '',
@@ -1320,7 +1331,7 @@ local function capText(c)
     return 'Not capping: in Dynamic and Auto frame generation, DLSS picks the multiplier itself, and a cap would '
       .. 'push it to the highest one. Pick Fixed to use this.'
   elseif c.why == 'low' then
-    return string.format('Not capping: %dx on a %d Hz display would leave fewer than 60 rendered fps, which '
+    return string.format('Not capping: %dx on a %d Hz display would leave fewer than 30 rendered fps, which '
       .. 'smears edges and adds lag. Pick a lower multiplier to use this.', c.mult or 0, c.refresh or 0)
   end
   if not c.target then

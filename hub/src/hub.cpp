@@ -35,7 +35,7 @@ extern "C" __declspec(dllexport) const char* DESCRIPTION =
 
 namespace {
 
-constexpr const char* kHubVersion = "3.1.0";
+constexpr const char* kHubVersion = "3.1.1";
 
 // ------------------------------------------------------------------------------------------------
 // Reflex2Warp settings layouts
@@ -120,6 +120,7 @@ const char* const kWritable[] = {
     "Enabled", "PresentMode", "PresentFpsCap", "LatencyReduction", "PresentQueuedFrames",
     "WarpMovementThirdPerson", "ProtectCharacter", "SensitivityAuto", "MaxAngle", "SkipWhenCursorVisible",
     "HudEnable", "FrameGenerationSupport", "CleanWarp", "EdgeBlur", "FollowGameCamera",
+    "SkipWhenCameraIgnoresMouse",  // v0.5 only; the newer layout has no such field and the request is dropped
 };
 bool writable(const char* key) {
     for (const char* k : kWritable)
@@ -298,6 +299,7 @@ bool validate(const uint8_t* p, const Layout& l) {
 }
 
 // Looks through Reflex2Warp's writable data for its Settings block. Returns false while it is not loaded.
+void fix_keys();
 double read_field(const Layout& l, const uint8_t* p, int i);
 bool locate() {
     const HMODULE r2w = GetModuleHandleW(L"reflex2warp.addon64");
@@ -429,6 +431,7 @@ bool locate() {
         g_layout = found_layout;
         g_live_reason.clear();
         log(reshade::log::level::info, "found Reflex2Warp's settings (%s layout); the in-game panel changes them live", found_layout->name);
+        fix_keys();
         return true;
     }
     g_live_reason = matches == 0 ? "this Reflex2Warp version isn't recognised - changes apply when the game restarts"
@@ -477,6 +480,24 @@ void save_to_ini(const char* key, double v) {
         default: std::swprintf(text, 64, L"%.6g", v); break;
     }
     WritePrivateProfileStringW(L"Reflex2Warp", wide(key).c_str(), text, r2w_ini().c_str());
+}
+
+// Reflex2Warp v0.5 reads its on/off and calibrate keys as plain key codes and ignores any value above 255
+// (key_pressed in its warp.cpp). An ini that holds a code with modifier bits, e.g. ToggleKey=376, leaves both keys
+// dead: F4 never turns Frame Warp on and F9 never calibrates. Put them back on F4 and F9, live and in the ini.
+void fix_keys() {
+    if (!g_block || !g_layout) return;
+    struct K { const char* key; int fallback; const char* name; };
+    const K keys[] = {{"ToggleKey", 0x73, "F4"}, {"CalibrateKey", 0x78, "F9"}};
+    for (const K& k : keys) {
+        const int i = field_index(*g_layout, k.key);
+        if (i < 0) continue;
+        const double v = read_field(*g_layout, g_block, i);
+        if (v >= 1 && v <= 255) continue;
+        write_field(*g_layout, g_block, i, k.fallback);
+        save_to_ini(k.key, k.fallback);
+        log(reshade::log::level::warning, "%s was %d, which Reflex2Warp can't use as a key; set it to %s", k.key, int(v), k.name);
+    }
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -1162,6 +1183,9 @@ bool block_alive() {
 // Present thread: hotkey, frame counter, applying values
 // ------------------------------------------------------------------------------------------------
 std::atomic<long long> g_presents{0};
+// -1 unknown, 0 windowed or borderless, 1 exclusive fullscreen. Reflex2Warp's own presentation draws in a window on top
+// of the game, which exclusive fullscreen doesn't allow for: there it stutters or flickers (Reflex2Warp README).
+std::atomic<int> g_exclusive_fs{-1};
 std::atomic<long long> g_panel_seq{0};
 std::atomic<long long> g_lod_seq{0};
 bool g_lod_down = false;
@@ -1216,6 +1240,14 @@ void on_present(reshade::api::command_queue*, reshade::api::swapchain* swapchain
                 const reshade::api::rect*) {
     g_presents.fetch_add(1, std::memory_order_relaxed);
     if (swapchain) g_game_hwnd.store(swapchain->get_hwnd(), std::memory_order_relaxed);
+    if (swapchain && g_presents.load(std::memory_order_relaxed) % 240 == 1) {
+        const auto api = swapchain->get_device()->get_api();
+        if (api == reshade::api::device_api::d3d12 || api == reshade::api::device_api::d3d11) {
+            BOOL fs = FALSE;
+            auto* sc = reinterpret_cast<IDXGISwapChain*>(swapchain->get_native());
+            if (sc && SUCCEEDED(sc->GetFullscreenState(&fs, nullptr))) g_exclusive_fs.store(fs ? 1 : 0, std::memory_order_relaxed);
+        }
+    }
     start_worker();  // first present (or first after a device was destroyed): never from DllMain
 
     const bool key = down(g_panel_key) && down(VK_SHIFT) == g_panel_shift && down(VK_CONTROL) == g_panel_ctrl && !down(VK_MENU);
@@ -1341,6 +1373,11 @@ void write_status(double fps) {
         const unsigned hz = refresh_hz();
         if (hz) {
             std::snprintf(line, sizeof(line), "\"refreshHz\":%u,\n", hz);
+            s += line;
+        }
+        const int efs = g_exclusive_fs.load(std::memory_order_relaxed);
+        if (efs >= 0) {
+            std::snprintf(line, sizeof(line), "\"exclusiveFullscreen\":%s,\n", efs ? "true" : "false");
             s += line;
         }
         unsigned long long used = 0, budget = 0;
