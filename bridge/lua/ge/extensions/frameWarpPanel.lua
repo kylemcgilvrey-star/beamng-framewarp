@@ -9,7 +9,7 @@
 local M = {}
 
 local TAG = 'FrameWarp'
-local VERSION = '3.1.5'
+local VERSION = '3.1.6'
 local DIR = '/settings/framewarp/'
 local STATUS_FILE = DIR .. 'fw_status.json'
 local REQUEST_FILE = DIR .. 'fw_request.json'
@@ -244,7 +244,7 @@ M.resolutionName = resolutionName
 -- Panel preferences (kept in /settings/framewarp/panel.json)
 -- ---------------------------------------------------------------------------------------------------------------
 local prefs = {overlay = true, corner = 'topright', pendingFg = nil, matchCap = true, capBase = nil,
-  splitPause = true, splitPaused = false, overlayStyle = 'full'}
+  splitPause = true, splitPaused = false, overlayStyle = 'full', sensYaw = nil, sensPitch = nil, sensLocked = false}
 local STYLES = {{'full', 'Full'}, {'compact', 'Compact'}}
 local CORNERS = {{'topleft', 'Top left'}, {'topright', 'Top right'}, {'bottomleft', 'Bottom left'}, {'bottomright', 'Bottom right'}}
 
@@ -263,12 +263,14 @@ local function loadPrefs()
   if type(data.capBase) == 'table' then
     prefs.capBase = {enabled = data.capBase.enabled == true, value = tonumber(data.capBase.value)}
   end
+  prefs.sensYaw, prefs.sensPitch = tonumber(data.sensYaw), tonumber(data.sensPitch)
+  prefs.sensLocked = data.sensLocked == true
 end
 
 local function savePrefs()
   pcall(jsonWriteFile, PREFS_FILE, {overlay = prefs.overlay, corner = prefs.corner, pendingFg = prefs.pendingFg,
     matchCap = prefs.matchCap, capBase = prefs.capBase, splitPause = prefs.splitPause, splitPaused = prefs.splitPaused,
-    overlayStyle = prefs.overlayStyle}, true)
+    overlayStyle = prefs.overlayStyle, sensYaw = prefs.sensYaw, sensPitch = prefs.sensPitch, sensLocked = prefs.sensLocked}, true)
 end
 
 -- ---------------------------------------------------------------------------------------------------------------
@@ -419,6 +421,64 @@ local function settlePending()
     if same or now() - p.at > 3 then pending[k] = nil end
   end
 end
+
+-- Mouse sensitivity with frame generation. Reflex2Warp measures degrees per mouse count from the game's camera, once
+-- per presented frame. With DLSS frame generation every rendered frame becomes 2 to 6 presents, and in BeamNG the
+-- measurement came out that many times too high (the owner's logs: 0.0077 deg/count with frame generation off,
+-- 0.028 to 0.053 with 4x and 6x). Frame Warp then turned the picture 4 to 6 times further than the camera, and the next
+-- real frame snapped it back: the screen shook and warped whenever the mouse moved. So: remember the value measured
+-- with frame generation off, and while frame generation runs, stop measuring and use that value.
+local sensTimer = 99
+local function guardSensitivity(dt)
+  sensTimer = sensTimer + (dt or 0)
+  if sensTimer < 1 then return end
+  sensTimer = 0
+  if not (hub and hub.live and hub.settings) then return end
+  local s = hub.settings
+  local mult = native and tonumber(native.activeMultiplier) or 1
+  local fg = mult > 1.2
+  local yaw, pitch = tonumber(s.SensitivityYaw), tonumber(s.SensitivityPitch)
+  if not fg then
+    if prefs.sensLocked then
+      -- frame generation is off again: measure again
+      prefs.sensLocked = false
+      savePrefs()
+      pending.SensitivityAuto = {value = true, at = now()}
+      sendRequest()
+    elseif s.SensitivityAuto ~= false and yaw and yaw > 0 and yaw < 1 and math.abs(yaw - (prefs.sensYaw or 0)) > 1e-5 then
+      prefs.sensYaw = yaw
+      -- BeamNG's camera turns as fast up and down as sideways; a vertical value far from the horizontal one is a
+      -- measurement from too few turns.
+      if pitch and pitch > yaw * 0.5 and pitch < yaw * 2 then prefs.sensPitch = pitch else prefs.sensPitch = yaw end
+      savePrefs()
+    end
+    return
+  end
+  if not prefs.sensYaw then
+    -- Frame generation was on from the start (turning it on needs a restart). The value Reflex2Warp starts with is the
+    -- one it saved last time; take it now, before this session's inflated measurements can replace it.
+    if not (yaw and yaw > 0 and yaw < 1) then return end
+    prefs.sensYaw = yaw
+    prefs.sensPitch = (pitch and pitch > yaw * 0.5 and pitch < yaw * 2) and pitch or yaw
+    savePrefs()
+  end
+  local wantPitch = prefs.sensPitch or prefs.sensYaw
+  local off = s.SensitivityAuto ~= false
+  local wrong = not yaw or math.abs(yaw - prefs.sensYaw) > prefs.sensYaw * 0.05
+    or not pitch or math.abs(pitch - wantPitch) > wantPitch * 0.05
+  if off or wrong then
+    if not prefs.sensLocked then
+      prefs.sensLocked = true
+      savePrefs()
+      log('I', TAG, string.format('frame generation on: mouse sensitivity held at %.5f / %.5f', prefs.sensYaw, wantPitch))
+    end
+    pending.SensitivityAuto = {value = false, at = now()}
+    pending.SensitivityYaw = {value = prefs.sensYaw, at = now()}
+    pending.SensitivityPitch = {value = wantPitch, at = now()}
+    sendRequest()
+  end
+end
+M._guardSensitivity = guardSensitivity
 
 -- ---------------------------------------------------------------------------------------------------------------
 -- State for the UI
@@ -1715,6 +1775,8 @@ function M.onUpdate(dtReal)
   do
     local ok, err = pcall(updateCap, dtReal)
     if not ok then log('W', TAG, 'frame cap: ' .. tostring(err)) end
+    ok, err = pcall(guardSensitivity, dtReal)
+    if not ok then log('W', TAG, 'sensitivity: ' .. tostring(err)) end
     ok, err = pcall(vramGuard, dtReal)
     if not ok then log('W', TAG, 'video memory: ' .. tostring(err)) end
     ok, err = pcall(updateSplit, dtReal)

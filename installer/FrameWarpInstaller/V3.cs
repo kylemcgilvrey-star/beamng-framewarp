@@ -10,7 +10,7 @@ namespace FrameWarpInstaller;
 // What changed in 3.0: the in-game panel (F3), keys that don't clash with BeamNG, and a pinned Reflex2Warp release.
 internal static class V3
 {
-	public const string AppVersion = "3.1.5";
+	public const string AppVersion = "3.1.6";
 
 	// The Reflex2Warp release the in-game panel's live settings are tested against.
 	public const string Reflex2WarpTag = "v0.5.0";
@@ -142,6 +142,16 @@ internal static class V3
 			Extras.IniSet(lines, "Reflex2Warp", "SkipWhenCursorVisible", "1");
 			Extras.IniSet(lines, "FrameWarpForBeamNG", "CursorRestore315", "1");
 			log("Frame Warp pauses again while BeamNG shows its cursor (stops the screen shaking)");
+		}
+		// 3.1.6: "smooth background motion" in third person warps the scenery with the camera's movement, which in BeamNG's
+		// fast chase camera warped the world while driving; Reflex2Warp has it off by default. The presenter's low-latency
+		// queue hint gives Frame Warp GPU time ahead of the game (the 3.0.4 precaution didn't hold up).
+		if (Get(lines, "FrameWarpForBeamNG", "CameraDefaults316") == null)
+		{
+			Extras.IniSet(lines, "Reflex2Warp", "WarpMovementThirdPerson", "0");
+			Extras.IniSet(lines, "Reflex2Warp", "PresentLowLatencyQueue", "1");
+			Extras.IniSet(lines, "FrameWarpForBeamNG", "CameraDefaults316", "1");
+			log("Frame Warp no longer warps the scenery while you drive, and gets GPU priority");
 		}
 		File.WriteAllLines(ini, lines, Utf8);
 		return created;
