@@ -9,7 +9,7 @@
 local M = {}
 
 local TAG = 'FrameWarp'
-local VERSION = '3.1.6'
+local VERSION = '3.1.7'
 local DIR = '/settings/framewarp/'
 local STATUS_FILE = DIR .. 'fw_status.json'
 local REQUEST_FILE = DIR .. 'fw_request.json'
@@ -688,6 +688,20 @@ local function fgIsOn(v) v = tonumber(v) or 1 return v > 1 end
 local function deferFg(value)
   value = math.floor((tonumber(value) or 1) + 0.5)
   local cur = settings.getValue('BeamNGNativeFG')
+  -- 3.1.7: a new multiplier while frame generation is set on but not running yet (it waits for a restart, or DLSS
+  -- hasn't started it) makes DLSS start it right now, which is the same as turning it on live: the owner's game closed
+  -- with "device removed" doing exactly that. Only change the multiplier live while frame generation is running.
+  local running = native and (tonumber(native.activeMultiplier) or 1) > 1.2
+  if fgIsOn(cur) and fgIsOn(value) and not running then
+    if math.floor((tonumber(cur) or 1) + 0.5) == value then
+      if prefs.pendingFg ~= nil then prefs.pendingFg = nil; savePrefs() end
+      return true
+    end
+    prefs.pendingFg = value
+    savePrefs()
+    say('Saved: frame generation changes to ' .. value .. 'x the next time you start BeamNG (it is not running yet)')
+    return true
+  end
   if not fgIsOn(cur) == not fgIsOn(value) then return false end   -- not an on/off change
   if prefs.pendingFg ~= nil and fgIsOn(prefs.pendingFg) == fgIsOn(value) then
     prefs.pendingFg = value
