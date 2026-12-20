@@ -10,7 +10,7 @@ namespace FrameWarpInstaller;
 // What changed in 3.0: the in-game panel (F3), keys that don't clash with BeamNG, and a pinned Reflex2Warp release.
 internal static class V3
 {
-	public const string AppVersion = "3.1.4";
+	public const string AppVersion = "3.1.5";
 
 	// The Reflex2Warp release the in-game panel's live settings are tested against.
 	public const string Reflex2WarpTag = "v0.5.0";
@@ -134,14 +134,14 @@ internal static class V3
 			Extras.IniSet(lines, "Reflex2Warp", "CalibrateKey", "120");
 			log("Calibrate put back on F9 (the saved key couldn't work)");
 		}
-		// BeamNG shows the Windows cursor while the mouse turns the camera, so "pause while a cursor is visible" stopped
-		// Frame Warp every few seconds of mouse look (stutter). Menus still pause it through SkipWhenCameraIgnoresMouse.
-		if (Get(lines, "FrameWarpForBeamNG", "CursorDefaults313") == null)
+		// 3.1.5: 3.1.3 and 3.1.4 turned "pause while a cursor is visible" off, and the screen then shook whenever the mouse
+		// moved: BeamNG shows its cursor when the mouse is not turning the camera, and Frame Warp turned the picture with
+		// the mouse anyway. Put the pause back on once for anyone those versions changed.
+		if (Get(lines, "FrameWarpForBeamNG", "CursorRestore315") == null)
 		{
-			Extras.IniSet(lines, "Reflex2Warp", "SkipWhenCursorVisible", "0");
-			Extras.IniSet(lines, "Reflex2Warp", "SkipWhenCameraIgnoresMouse", "1");
-			Extras.IniSet(lines, "FrameWarpForBeamNG", "CursorDefaults313", "1");
-			log("Frame Warp no longer pauses when BeamNG shows its cursor (that made mouse look stutter)");
+			Extras.IniSet(lines, "Reflex2Warp", "SkipWhenCursorVisible", "1");
+			Extras.IniSet(lines, "FrameWarpForBeamNG", "CursorRestore315", "1");
+			log("Frame Warp pauses again while BeamNG shows its cursor (stops the screen shaking)");
 		}
 		File.WriteAllLines(ini, lines, Utf8);
 		return created;

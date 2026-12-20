@@ -9,7 +9,7 @@
 local M = {}
 
 local TAG = 'FrameWarp'
-local VERSION = '3.1.4'
+local VERSION = '3.1.5'
 local DIR = '/settings/framewarp/'
 local STATUS_FILE = DIR .. 'fw_status.json'
 local REQUEST_FILE = DIR .. 'fw_request.json'
@@ -78,7 +78,7 @@ local warp = {
   {key = 'ProtectCharacter', kind = 'bool', label = 'Keep the car steady in chase view', default = true},
   {key = 'HudEnable', kind = 'bool', label = 'Keep the HUD still', default = true},
   {key = 'FrameGenerationSupport', kind = 'bool', label = 'Warp generated frames', default = true},
-  {key = 'SkipWhenCursorVisible', kind = 'bool', label = 'Pause while the mouse cursor shows', default = false},
+  {key = 'SkipWhenCursorVisible', kind = 'bool', label = 'Pause while the mouse cursor shows', default = true},
   {key = 'FollowGameCamera', kind = 'bool', label = 'Follow the game camera (controller and wheel)', default = true,
     help = 'Controller and wheel turns are warped by following the camera BeamNG draws. Keep this on.'},
 }
