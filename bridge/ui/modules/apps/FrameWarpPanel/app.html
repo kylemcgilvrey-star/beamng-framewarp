@@ -129,7 +129,7 @@
       <div class="tab" ng-class="{sel: tab=='dlss'}" ng-click="tab='dlss'">DLSS 5</div>
       <div class="tab" ng-class="{sel: tab=='warp'}" ng-click="tab='warp'">Frame Warp</div>
       <div class="tab" ng-class="{sel: tab=='lod'}" ng-click="tab='lod'">LOD</div>
-      <div class="tab" ng-if="st.rtAvailable" ng-class="{sel: tab=='rt'}" ng-click="tab='rt'">Ray tracing</div>
+      <div class="tab" ng-class="{sel: tab=='rt'}" ng-click="tab='rt'">Ray tracing</div>
       <div class="tab" ng-class="{sel: tab=='guide'}" ng-click="tab='guide'">Overlay and keys</div>
     </div>
 
@@ -225,17 +225,12 @@
       </div>
 
       <!-- Ray tracing -->
-      <div ng-if="tab=='rt' && st.rtAvailable">
+      <div ng-if="tab=='rt'">
         <div class="row">
           <div class="line"><span class="name">Ray tracing</span><span class="val" ng-class="{warn: rtStatus().tone=='warn', dimv: rtStatus().tone=='off'}">{{rtStatus().text}}</span></div>
           <div class="help">BeamNG has no ray tracing of its own. This is NiceGuy Lighting, a ReShade effect that traces rays through what is on screen, so reflections fade near the edges and off-screen objects cast no light.</div>
         </div>
         <div class="note dim" ng-if="!st.rt.installed">To add it, close the game, open the Frame Warp installer and click "Add ray tracing". It downloads about 4 MB and starts switched off.</div>
-        <div class="note warn" ng-if="st.rt.installed && st.rt.crash && !st.rt.on">The game closed last time {{st.rt.crash == 'running' ? 'while ray tracing was on' : 'during ' + st.rt.crash}}<span ng-if="st.rt.fault"> ({{st.rt.fault}})</span>. <span ng-if="st.rt.crashes >= 2">That has happened {{st.rt.crashes}} times in a row, so ray tracing may not work on this PC. </span>Quality is back on Low. ReShade.log in the Bin64 folder says what went wrong.
-          <div class="btn" style="margin-top:8px" ng-if="st.rt.needsRetry" ng-click="retryRt()">{{st.rt.crashes >= 2 ? 'Try anyway' : 'Try again at Low quality'}}</div></div>
-        <div class="note warn" ng-if="st.rt.installed && !st.rt.crash && st.rt.failed && !st.rt.on">It switched itself off: {{st.rt.failed}}.</div>
-        <div class="note warn" ng-if="st.rt.installed && !st.rt.crash && !st.rt.failed && st.rt.needsFgOff"><span ng-if="st.rt.preloadFailed">Loading it with the game stopped BeamNG from starting, so that is off again. Turn frame generation off in the DLSS 5 tab (that applies at once), then turn ray tracing on in a map.</span><span ng-if="!st.rt.preloadFailed">With frame generation on, ray tracing has to load with the game. Turn on "Load it with the game" below and restart BeamNG. Or turn frame generation off in the DLSS 5 tab, which applies at once.</span></div>
-        <div class="note dim" ng-if="st.rt.installed && !st.rt.crash && !st.rt.failed && !st.rt.needsFgOff && !st.rt.inLevel">Load a map to turn it on. Menus have no 3D scene for it to trace.</div>
         <div ng-if="st.rt.installed">
           <div class="row" ng-repeat="o in st.options.rt track by o.key" ng-if="visible('rt', o)">
             <div ng-if="o.kind=='bool'" class="line">

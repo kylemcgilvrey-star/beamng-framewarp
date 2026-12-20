@@ -456,11 +456,24 @@ public class Installer
 			manifest.Save(bin64);
 			if (RayTracing.Installed(bin64))
 			{
-				// 3.1: ray tracing is out for now (it crashed with frame generation). Take it off, and undo the
-				// ReShade settings it needed, so it can't start by itself.
+				// 3.1.4: ray tracing is out (every way of loading it crashed with frame generation): remove an earlier copy.
+				ui.Step(88, "Removing ray tracing…");
 				RayTracing.Remove(bin64, manifest, ui.Log);
-				RayTracing.PrepareReShade(bin64, ui.Log);
+				RayTracing.TidyFolders(bin64);
 				manifest.Save(bin64);
+			}
+			if (false)
+			{
+				if (!RayTracing.Current(bin64))
+				{
+					ui.Step(88, "Updating ray tracing…");
+					await RayTracing.InstallAsync(bin64, temp, manifest, Download, delegate(int p, string t) { ui.Step(88, t); }, ui.Log);
+					manifest.Save(bin64);
+				}
+				else
+				{
+					RayTracing.EnsureSearchPaths(bin64, ui.Log);
+				}
 			}
 			ui.Step(92, "Setting up BeamNG…");
 			ConfigureGame(bin64);
@@ -906,7 +919,6 @@ public class Installer
 		}
 		Manifest manifest = Manifest.Load(bin64);
 		RayTracing.Remove(bin64, manifest, ui.Log);
-		RayTracing.PrepareReShade(bin64, ui.Log);
 		manifest.Save(bin64);
 		ui.Step(-1, "Ray tracing removed. Everything else is as it was.");
 	}

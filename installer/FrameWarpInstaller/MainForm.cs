@@ -336,7 +336,7 @@ internal class MainForm : Form, IInstallUi
 		}
 		TextRenderer.DrawText((IDeviceContext)(object)graphics, "Frame Warp for BeamNG", fTitle, new Point(S(92f), S(26f)), Theme.Text);
 		TextRenderer.DrawText((IDeviceContext)(object)graphics, "DLSS 5 and Reflex 2 Frame Warp for BeamNG.drive, set up in one click", fSub, new Point(S(94f), S(62f)), Theme.Muted);
-		string badge = "v" + V3.AppVersion + "  \u00b7  UNOFFICIAL COMMUNITY MOD";
+		string badge = "v" + V3.AppVersion.Substring(0, 3) + "  \u00b7  UNOFFICIAL COMMUNITY MOD";
 		Size badgeSize = TextRenderer.MeasureText(badge, fSmall);
 		Rectangle badgeRect = new Rectangle(((Form)this).ClientSize.Width - S(28f) - badgeSize.Width - S(16f), S(30f), badgeSize.Width + S(16f), S(22f));
 		using (GraphicsPath badgePath = Theme.Round(badgeRect, S(4f)))
@@ -663,20 +663,13 @@ internal class MainForm : Form, IInstallUi
 		((Control)dlssLink).Visible = bin64 != null && !flag3 && Extras.DisabledLoader(bin64) == null && Extras.IsRtx50(Installer.Gpu);
 		((Control)shareLink).Visible = flag3;
 		bool rtIn = RayTracing.Installed(bin64);
-		((Control)rtLink).Visible = false;  // ray tracing is out for now; Reinstall removes an earlier copy
+		((Control)rtLink).Visible = false;  // 3.1.4: ray tracing is out
 		((Control)rtRemoveLink).Visible = rtIn;
 		((Control)finalsLink).Visible = !flag2;
-		statusText = (flag ? "Fix the red items above, then reopen this app or change the game folder." : (flag2 ? InstalledText() : "Takes about a minute. You'll scan one QR code with the Steam app."));
+		statusText = (flag ? "Fix the red items above, then reopen this app or change the game folder." : (flag2 ? "Frame Warp is already installed - Reinstall updates every part." : "Takes about a minute. You'll scan one QR code with the Steam app."));
 		Layout_();
 		((Control)card).Invalidate();
 		((Control)this).Invalidate();
-	}
-
-	private string InstalledText()
-	{
-		string have = V3.InstalledVersion(bin64);
-		if (have == V3.AppVersion) return "Version " + have + " is installed. Reinstall repairs every part.";
-		return "Installed now: " + (have ?? "an older version") + ". Click Reinstall / Update to install " + V3.AppVersion + ".";
 	}
 
 	private void PickFolder()

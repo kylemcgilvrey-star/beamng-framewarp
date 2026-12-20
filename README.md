@@ -23,17 +23,17 @@ Turning frame generation on or off is saved and applied the next time BeamNG sta
 
 With frame generation on, **Match frame rate to my display** (DLSS 5 tab, on by default) caps BeamNG's rendered frame rate just under refresh rate ÷ multiplier, so the GPU doesn't make pictures the screen can't show. Your own frame limit comes back when frame generation is off. The overlay shows video memory use, and if it stays near full the LOD menu goes back to the game's own values.
 
-### Ray tracing
+### Ray tracing (optional)
 
-Ray tracing is out for now. Every way of loading the screen-space ray tracing effects through ReShade crashed or hung BeamNG with DLSS 5 frame generation on (3.0.9 to 3.0.16). Installing 3.1 removes an earlier copy, takes its two techniques out of ReShade's preset and puts ReShade's effect loading back to its default. The code stays in the source for a later try.
+BeamNG has no ray tracing of its own, and real hardware ray tracing (DXR) can't be added from outside the game. What this adds is screen-space ray tracing: [NiceGuy Lighting](https://github.com/mj-ehsan/NiceGuy-Shaders), a ReShade effect that traces rays through the depth and colour of what's on screen for bounce light or reflections, steadied over time with [Vortigern's motion vectors](https://github.com/vortigern11/vort_Shaders). It can only bounce light from things you can see, so light from behind the camera or off screen is missing, and it can sometimes light the HUD.
 
-### Frame generation while playing
+It isn't installed by default. After installing, click **Add ray tracing** in the installer. It downloads about 4 MB from GitHub at fixed versions, checks every file against a known hash before anything is copied, and puts them in `Bin64\reshade-shaders\Shaders\FrameWarpRT` and `Textures\FrameWarpRT`. **Remove ray tracing** takes them out again, and Uninstall removes them too.
 
-Frame generation can be turned off while you play, and that applies at once. Turning it back on applies at the next start, because turning it on mid-drive made the graphics card reset.
+It starts off every time BeamNG starts, and its effect files are kept renamed (`.fx.off`) until then, so ReShade doesn't build them while the game loads. Turn it on in game with F3 > Ray tracing once the map has loaded. The first time can take a minute while ReShade builds the effects. You can pick bounce light or reflections, the quality preset, strength and depth fade, live. The settings are kept in `settings\framewarp\fw_raytracing.ini`.
 
-### Live Frame Warp settings
+Cost: expect roughly 10 to 25% fewer rendered frames at Medium on an RTX 5060 Ti or 5070, more at High and above. Frame generation then multiplies the lower rendered rate, so the picture on screen drops by a similar share.
 
-The panel changes Reflex2Warp's settings in memory, so they apply without a restart. It finds them by matching Reflex2Warp's known settings layouts (0.5 and 0.6) against Reflex2Warp.ini. Keys saved with modifier bits by Reflex2Warp's own key picker (for example ToggleKey=376) used to make that match fail, so changes waited for a restart; 3.1 accepts them. For a Reflex2Warp version it doesn't know, it builds the layout from the key order in Reflex2Warp.ini and uses it only if exactly one place in memory holds at least 90% of the same values.
+If the lighting looks wrong (dark everywhere, or shapes upside down), the Depth fixes group has **Reversed depth** and **Upside-down depth** switches, and **Show only the lighting** shows just what the effect adds. This hasn't been tested in BeamNG yet, including with DLSS 5 frame generation and Frame Warp at the same time.
 
 ### LOD menu
 

@@ -129,17 +129,12 @@ angular.module('beamng.apps')
       scope.resetDlss = function () { lua('resetDlss()'); };
       scope.resetWarp = function () { lua('resetWarp()'); };
       scope.resetRt = function () { lua('resetRt()'); };
-      scope.retryRt = function () { lua('retryRt()'); };
       scope.rtStatus = function () {
         var r = scope.st && scope.st.rt;
         if (!r || !r.known) return {text: 'Needs the 3.0.9 installer', tone: 'warn'};
         if (!r.installed) return {text: 'Not installed', tone: 'off'};
         if (r.on) return {text: 'On', tone: 'on'};
         if (r.values.RTEnabled && r.note && r.note !== 'off') return {text: r.note, tone: 'warn'};
-        if (r.crash) return {text: 'Closed the game last time', tone: 'warn'};
-        if (r.failed) return {text: 'Switched itself off', tone: 'warn'};
-        if (r.needsFgOff) return {text: 'Off (see below)', tone: 'off'};
-        if (!r.inLevel) return {text: 'Off (load a map to use it)', tone: 'off'};
         return {text: 'Off', tone: 'off'};
       };
       scope.setOverlay = function (v) { lua('setOverlay(' + (v ? 'true' : 'false') + ')'); };
@@ -151,7 +146,7 @@ angular.module('beamng.apps')
       scope.capText = function () {
         var c = (scope.st && scope.st.cap) || {};
         if (c.why === 'dynamic') return 'Not capping: in Dynamic and Auto frame generation, DLSS picks the multiplier itself, and a cap would push it to the highest one. Pick Fixed to use this.';
-        if (c.why === 'low') return 'Not capping: ' + c.mult + 'x on a ' + c.refresh + ' Hz display would leave fewer than 30 rendered fps, which smears edges and adds lag. Pick a lower multiplier to use this.';
+        if (c.why === 'low') return 'Not capping: ' + c.mult + 'x on a ' + c.refresh + ' Hz display would leave fewer than 60 rendered fps, which smears edges and adds lag. Pick a lower multiplier to use this.';
         if (!c.target) return 'With frame generation on, caps the rendered frame rate so the generated frames fit your display. Less GPU load and heat, no frames you would see are lost.';
         var line = c.target + ' fps x ' + c.mult + 'x = ' + (c.target * c.mult) + ' of your ' + c.refresh + ' Hz.';
         if (!c.supported) return 'Set Limit frame rate to ' + c.target + ' in Options > Graphics: ' + line;

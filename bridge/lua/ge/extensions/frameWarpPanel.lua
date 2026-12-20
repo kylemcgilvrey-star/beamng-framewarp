@@ -9,7 +9,7 @@
 local M = {}
 
 local TAG = 'FrameWarp'
-local VERSION = '3.1.3'
+local VERSION = '3.1.4'
 local DIR = '/settings/framewarp/'
 local STATUS_FILE = DIR .. 'fw_status.json'
 local REQUEST_FILE = DIR .. 'fw_request.json'
@@ -44,7 +44,6 @@ local dlss = {
   {key = 'BeamNGNativeNRLibrary', kind = 'choice', label = 'Library', default = 0, parent = 'BeamNGNativeNR',
     choices = {{0, 'New - 310.9.16'}, {1, 'Old - 310.8.0'}}},
   {key = 'BeamNGNativeFG', kind = 'choice', label = 'Frame generation', default = 0,
-    help = 'Off applies at once. Turning it on applies the next time you start BeamNG, because turning it on mid-drive made the graphics card reset.',
     choices = {{0, 'Off'}, {2, '2x'}, {3, '3x'}, {4, '4x'}, {5, '5x'}, {6, '6x'}}},
   {key = 'BeamNGNativeFGMode', kind = 'choice', label = 'Frame generation mode', default = 0, parent = 'BeamNGNativeFG',
     choices = {{0, 'Fixed'}, {1, 'Dynamic'}, {2, 'Auto (legacy)'}}},
@@ -68,10 +67,6 @@ local warp = {
     choices = {{1, 'Own presentation'}, {0, "In the game's frames"}}},
   {key = 'PresentFpsCap', kind = 'int', min = 0, max = 500, step = 5, label = 'Presentation fps cap', default = 0,
     zeroText = 'Display refresh', fmt = '%d fps', showIf = {'PresentMode', 1}},
-  {key = 'PresentLowLatencyQueue', kind = 'bool', label = 'Priority for Frame Warp on the GPU', default = true,
-    showIf = {'PresentMode', 1},
-    help = "Asks NVIDIA's driver to run Frame Warp's frames ahead of the game's. Without it, Frame Warp waits behind "
-      .. 'the game and misses refreshes, which shows as stutter when you turn the camera.'},
   {key = 'PresentQueuedFrames', kind = 'int', min = 1, max = 3, step = 1, label = 'Queued frames', default = 2, fmt = '%d',
     showIf = {'PresentMode', 1}, help = 'More frames absorb GPU hiccups; each one adds a refresh of delay'},
   {key = 'CleanWarp', kind = 'choice', label = 'Clean warp', default = 1,
@@ -83,11 +78,7 @@ local warp = {
   {key = 'ProtectCharacter', kind = 'bool', label = 'Keep the car steady in chase view', default = true},
   {key = 'HudEnable', kind = 'bool', label = 'Keep the HUD still', default = true},
   {key = 'FrameGenerationSupport', kind = 'bool', label = 'Warp generated frames', default = true},
-  {key = 'SkipWhenCursorVisible', kind = 'bool', label = 'Pause while the mouse cursor shows', default = false,
-    help = 'Off for BeamNG: it shows the mouse cursor while you turn the camera, so this paused Frame Warp every few '
-      .. "seconds and made mouse look stutter. Menus still pause it, because the camera doesn't follow the mouse there."},
-  {key = 'SkipWhenCameraIgnoresMouse', kind = 'bool', label = "Pause when the camera doesn't follow the mouse", default = true,
-    help = 'Keeps Frame Warp from turning the picture in menus. Keep this on while the cursor pause above is off.'},
+  {key = 'SkipWhenCursorVisible', kind = 'bool', label = 'Pause while the mouse cursor shows', default = false},
   {key = 'FollowGameCamera', kind = 'bool', label = 'Follow the game camera (controller and wheel)', default = true,
     help = 'Controller and wheel turns are warped by following the camera BeamNG draws. Keep this on.'},
 }
@@ -98,7 +89,7 @@ for _, o in ipairs(warp) do warpByKey[o.key] = o end
 -- effect, with Vortigern's motion vectors. The hub turns the two effects on and sets them; it reports them as hub.rt.
 local rtOpts = {
   {key = 'RTEnabled', field = 'enabled', kind = 'bool', label = 'Ray-traced lighting', default = false,
-    help = 'Traces rays through what is on screen for bounce light and reflections. It starts off each time BeamNG starts, and turns on in three steps over about six seconds.'},
+    help = 'Traces rays through what is on screen for bounce light and reflections. It starts off each time BeamNG starts, and the first time on can take a minute while ReShade builds it.'},
   {key = 'RTMode', field = 'mode', kind = 'choice', label = 'Mode', default = 1, parent = 'RTEnabled',
     choices = {{1, 'Bounce light'}, {0, 'Reflections'}}},
   {key = 'RTQuality', field = 'quality', kind = 'choice', label = 'Quality', default = 1, parent = 'RTEnabled',
@@ -114,8 +105,6 @@ local rtOpts = {
     help = 'Change this if the lighting sits on the wrong things or the sky goes dark. The effects reload for a moment.'},
   {key = 'RTDepthUpsideDown', field = 'depthUpsideDown', kind = 'bool', label = 'Depth fix: upside down', default = false,
     help = 'Turn on if the lighting looks mirrored top to bottom.'},
-  {key = 'RTLoadWithGame', field = 'preloadWanted', kind = 'bool', label = 'Load it with the game', default = true,
-    help = 'Builds the ray tracing effects while BeamNG starts, so it can run with frame generation on. Applies at the next start. If a start with it doesn\'t get going, it switches itself off.'},
 }
 local rtByKey = {}
 for _, o in ipairs(rtOpts) do rtByKey[o.key] = o end
@@ -311,10 +300,7 @@ local function restoreCap()
   log('I', TAG, 'Frame limit put back to ' .. tostring(b.enabled and b.value or 'off'))
 end
 
--- Reflex2Warp's own advice: cap the game so rendered fps x multiplier matches the refresh rate (40 x 6 at 240 Hz). Uncapped,
--- the GPU stays fully busy, Frame Warp's presenter misses refreshes and turning the camera stutters. 3.1.0 and earlier
--- left the game uncapped whenever that cap was under 60, which is exactly the low-fps case that stutters most.
-local MIN_CAP_FPS = 30
+local MIN_CAP_FPS = 60
 local function updateCap(dt)
   capTimer = capTimer + (dt or 0)
   if capTimer < 2 then return end
@@ -331,7 +317,7 @@ local function updateCap(dt)
   if active and active > 1 and mode ~= 0 then why = 'dynamic'
   elseif hz and hz > 0 and active and active > 1 and picked > 1 then
     target = math.floor(hz * 0.97 / picked)
-    -- Under 30 the cap would cost more in reaction time than it gains in smoothness.
+    -- Below 60 rendered fps, frame generation and Frame Warp smear and the game reacts late: never cap that low.
     if target < MIN_CAP_FPS then target, why = nil, 'low' end
   end
   capInfo = {refresh = hz, mult = picked > 1 and math.floor(picked + 0.5) or (active and math.floor(active + 0.5)),
@@ -381,25 +367,6 @@ local function warpValue(o)
   return tonumber(v) or o.default
 end
 
--- Ray tracing gate (see M.setRt). 3.1 takes ray tracing out for now: every way of loading it crashed with DLSS frame
--- generation on the owner's PC. The code stays for a later version; the tab is hidden and turning it on is refused.
-local RT_AVAILABLE = false
-M._setRtAvailable = function(v) RT_AVAILABLE = v and true or false end
--- Frame generation as the game is running now (a change made in the panel applies at the next start).
-local function rtNeedsFgOff()
-  if not dlssInstalled() then return false end
-  if hub and hub.rt and hub.rt.preload == true then return false end  -- loaded with the game: no mid-game reload
-  local ok, v = pcall(function() return settings.getValue('BeamNGNativeFG') end)
-  return ok and (tonumber(v) or 1) > 1
-end
-local inLevel = false
-local rtRetryOk = false
-local RT_GUARD = '/settings/framewarp/rt_guard.txt'
-local function rtCrashInfo()
-  local r = hub and hub.rt
-  if not r or type(r.crash) ~= 'string' or r.crash == '' then return nil end
-  return {step = r.crash, fault = type(r.fault) == 'string' and r.fault ~= '' and r.fault or nil, count = tonumber(r.crashes) or 1}
-end
 local function sendRequest()
   local set, any = {}, false
   for k, p in pairs(pending) do set[k] = p.value; any = true end
@@ -449,10 +416,7 @@ local function settlePending()
     if rtByKey[k] then v = r[rtByKey[k].field] end
     local same = (type(p.value) == 'boolean' and v == p.value) or
                  (type(p.value) == 'number' and tonumber(v) and math.abs(tonumber(v) - p.value) < 1e-4)
-    -- Ray tracing that switched itself off stays off: don't send the old "on" again with the next change.
-    local failedOff = k == 'RTEnabled' and p.value == true and r.enabled == false and type(r.failed) == 'string' and r.failed ~= ''
-      and now() - p.at > 1
-    if same or failedOff or now() - p.at > 3 then pending[k] = nil end
+    if same or now() - p.at > 3 then pending[k] = nil end
   end
 end
 
@@ -461,8 +425,6 @@ end
 -- ---------------------------------------------------------------------------------------------------------------
 local function keyName(vk)
   vk = tonumber(vk) or 0
-  -- Reflex2Warp's own key picker can save modifier keys in the bits above the key code (for example 376 = F9).
-  if vk > 0xFF then return keyName(vk % 256) .. ' (with modifier keys)' end
   if vk >= 0x70 and vk <= 0x87 then return 'F' .. (vk - 0x6F) end
   if vk == 0x24 then return 'Home' end
   if vk == 0x2D then return 'Insert' end
@@ -558,11 +520,7 @@ local function perf(st)
   end
   -- Frame generation and Frame Warp both make up frames from the rendered ones: with few rendered frames the
   -- made-up ones show it, most of all at the screen edges a turn uncovers.
-  p.exclusiveFs = h.exclusiveFullscreen == true
-  if p.exclusiveFs and p.warpOn and tonumber(st.warp.values.PresentMode) ~= 0 then
-    p.smearHint = 'BeamNG is in exclusive fullscreen. Frame Warp draws on top of the game and stutters there: set '
-      .. 'Display mode to Borderless in Options > Graphics.'
-  elseif p.fgOn and p.baseFps and p.baseFps < 50 then
+  if p.fgOn and p.baseFps and p.baseFps < 50 then
     p.baseLow = true
     p.smearHint = string.format('Only %d rendered fps with %s frame generation: edges smear and the car reacts late. '
       .. '"Clean up edges" sets frame generation to 2x Fixed and Frame Warp to its calmest settings.', p.baseFps, p.fg)
@@ -600,7 +558,6 @@ local function state()
       runtimeNextToDlss = hub and hub.latewarpNextToDlss,   -- nil with a hub older than 3.0.3
       vramUsedMB = hub and tonumber(hub.vramUsedMB),         -- nil with a hub older than 3.0.4
       vramBudgetMB = hub and tonumber(hub.vramBudgetMB),
-      exclusiveFullscreen = fresh and hub and hub.exclusiveFullscreen == true or nil,  -- hub 3.1.1 and later
       lodKey = hub and lodKeyText() or 'Ctrl+F3',
       live = fresh and hub.live == true,
       liveReason = hub and hub.liveReason or '',
@@ -620,22 +577,12 @@ local function state()
       found = fresh and hub.rt ~= nil and hub.rt.found == true,
       on = fresh and hub.rt ~= nil and hub.rt.on == true,
       note = hub and hub.rt and hub.rt.note or nil,
-      crash = fresh and hub.rt ~= nil and type(hub.rt.crash) == 'string' and hub.rt.crash ~= '' and hub.rt.crash or nil,
-      fault = fresh and hub.rt ~= nil and type(hub.rt.fault) == 'string' and hub.rt.fault ~= '' and hub.rt.fault or nil,
-      crashes = fresh and hub.rt ~= nil and tonumber(hub.rt.crashes) or 0,
-      inLevel = inLevel,
-      needsFgOff = rtNeedsFgOff(),
-      preload = fresh and hub.rt ~= nil and hub.rt.preload == true,
-      preloadFailed = fresh and hub.rt ~= nil and hub.rt.preloadFailed == true,
-      failed = fresh and hub.rt ~= nil and type(hub.rt.failed) == 'string' and hub.rt.failed ~= '' and hub.rt.failed or nil,
-      needsRetry = rtCrashInfo() ~= nil and not rtRetryOk,
       values = {},
     },
     native = native and {
       renderFps = tonumber(native.renderFps), outputFps = tonumber(native.outputFps),
       multiplier = tonumber(native.activeMultiplier), nrActive = native.nrActive == true,
     } or nil,
-    rtAvailable = RT_AVAILABLE,
     options = {dlss = dlss, warp = warp, rt = rtOpts, presets = presets, corners = CORNERS, overlayStyles = STYLES,
       lod = lod and lod.options() or {}, lodPresets = lod and lod.presets() or {}},
     prefs = {overlay = prefs.overlay, corner = prefs.corner, overlayStyle = prefs.overlayStyle, matchCap = prefs.matchCap, splitPause = prefs.splitPause},
@@ -673,21 +620,15 @@ end
 -- ---------------------------------------------------------------------------------------------------------------
 function M.requestState() push() end
 
--- Turning DLSS frame generation back on while driving hung the GPU (the driver reset it and BeamNG stopped:
--- "The GPU stopped responding" in d3d12GpuCrashBreadcrumbs.cpp). Turning it off live worked. So off applies at once,
--- on is kept and written when the game closes, to take effect at the next start; multiplier changes stay live.
+-- Turning DLSS frame generation on or off while driving can hang the GPU (the driver resets it and BeamNG stops:
+-- "The GPU stopped responding" in d3d12GpuCrashBreadcrumbs.cpp). So an on/off change is kept and written when the
+-- game closes, to take effect at the next start; changing the multiplier while it is already on stays live.
 local function fgIsOn(v) v = tonumber(v) or 1 return v > 1 end
 
 local function deferFg(value)
   value = math.floor((tonumber(value) or 1) + 0.5)
   local cur = settings.getValue('BeamNGNativeFG')
   if not fgIsOn(cur) == not fgIsOn(value) then return false end   -- not an on/off change
-  -- Turning it off works while you play. Turning it back on live made the graphics card reset (3.0.2), so that waits
-  -- for the next start.
-  if fgIsOn(cur) and not fgIsOn(value) then
-    if prefs.pendingFg ~= nil then prefs.pendingFg = nil; savePrefs() end
-    return false
-  end
   if prefs.pendingFg ~= nil and fgIsOn(prefs.pendingFg) == fgIsOn(value) then
     prefs.pendingFg = value
   elseif prefs.pendingFg ~= nil then
@@ -720,11 +661,7 @@ function M.setDlss(key, value)
     return
   end
   if key == 'BeamNGNativeFG' and prefs.pendingFg ~= nil then prefs.pendingFg = nil; savePrefs() end
-  local wasOn = key == 'BeamNGNativeFG' and fgIsOn(settings.getValue('BeamNGNativeFG'))
-  if not setDlssValue(key, value) then log('W', TAG, 'Ignored DLSS 5 value for ' .. tostring(key))
-  elseif wasOn and not fgIsOn(settings.getValue('BeamNGNativeFG')) then
-    say('Frame generation is off now. Turning it back on applies the next time you start BeamNG')
-  end
+  if not setDlssValue(key, value) then log('W', TAG, 'Ignored DLSS 5 value for ' .. tostring(key)) end
   push()
 end
 
@@ -733,47 +670,14 @@ function M.setWarp(key, value)
   push()
 end
 
--- Ray tracing is turned on only in a loaded map (menus have no depth for it to trace), and after a crash only once the
--- player has chosen to try again.
-local function rtBlockedReason(turningOn)
-  if not turningOn then return nil end
-  if not RT_AVAILABLE then return 'Ray tracing is out in this version' end
-  if not inLevel then return 'Load a map first: ray tracing can only be turned on while you drive' end
-  if rtNeedsFgOff() then
-    return 'With frame generation on, ray tracing has to load with the game. Turn on "Load it with the game" and '
-      .. 'restart BeamNG, or turn frame generation off in the DLSS 5 tab (that applies at once)'
-  end
-  if rtCrashInfo() and not rtRetryOk then return 'Ray tracing closed the game last time. Press "Try again at Low quality" first' end
-  return nil
-end
-M._setInLevel = function(v) inLevel = v and true or false end
-
 function M.setRt(key, value)
-  if key == 'RTEnabled' then
-    local why = rtBlockedReason(value == true or value == 1 or value == 'true')
-    if why then say(why); push(); return end
-  end
   if not rtByKey[key] or not setWarpValue(key, value) then log('W', TAG, 'Ignored ray tracing value for ' .. tostring(key)) end
   push()
 end
 
-function M.retryRt()
-  rtRetryOk = true
-  say('Ray tracing will turn on in steps at Low quality')
-  push()
-end
-
-local function rtSwitchOffForMenu()
-  if pending.RTEnabled and pending.RTEnabled.value == true or (hub and hub.rt and hub.rt.enabled == true) then
-    pending.RTEnabled = {value = false, at = now()}
-    sendRequest()
-    log('I', TAG, 'Ray tracing switched off: the map was closed')
-  end
-end
-
 function M.resetRt()
   for _, o in ipairs(rtOpts) do
-    if o.key ~= 'RTEnabled' and o.key ~= 'RTLoadWithGame' then pending[o.key] = {value = o.default, at = now()} end
+    if o.key ~= 'RTEnabled' then pending[o.key] = {value = o.default, at = now()} end
   end
   sendRequest()
   push()
@@ -1294,14 +1198,13 @@ local GROUPS_DLSS = {
 }
 local GROUPS_WARP = {
   {title = 'Essentials', keys = {'Enabled', 'LatencyReduction', 'CleanWarp', 'EdgeBlur', 'FollowGameCamera'}, open = true},
-  {title = 'Chase camera and HUD', keys = {'ProtectCharacter', 'WarpMovementThirdPerson', 'HudEnable', 'SkipWhenCursorVisible', 'SkipWhenCameraIgnoresMouse'}},
-  {title = 'Advanced', keys = {'PresentMode', 'PresentFpsCap', 'PresentLowLatencyQueue', 'PresentQueuedFrames', 'MaxAngle', 'FrameGenerationSupport'}},
+  {title = 'Chase camera and HUD', keys = {'ProtectCharacter', 'WarpMovementThirdPerson', 'HudEnable', 'SkipWhenCursorVisible'}},
+  {title = 'Advanced', keys = {'PresentMode', 'PresentFpsCap', 'PresentQueuedFrames', 'MaxAngle', 'FrameGenerationSupport'}},
 }
 
 local GROUPS_RT = {
   {title = 'Ray-traced lighting', keys = {'RTEnabled', 'RTMode', 'RTQuality', 'RTStrength', 'RTDepthFade'}, open = true},
   {title = 'Depth fixes and check view', keys = {'RTDebug', 'RTDepthReversed', 'RTDepthUpsideDown'}},
-  {title = 'Starting with the game', keys = {'RTLoadWithGame'}},
 }
 
 local function rtStatusText(r)
@@ -1309,10 +1212,6 @@ local function rtStatusText(r)
   if not r.installed then return 'Not installed', 'off' end
   if r.on then return 'On', 'on' end
   if r.values.RTEnabled and r.note and r.note ~= 'off' then return r.note, 'warn' end
-  if r.crash then return 'Closed the game last time', 'warn' end
-  if r.failed then return 'Switched itself off', 'warn' end
-  if r.needsFgOff then return 'Off (see below)', 'off' end
-  if not r.inLevel then return 'Off (load a map to use it)', 'off' end
   return 'Off', 'off'
 end
 M._rtStatusText = rtStatusText
@@ -1336,7 +1235,7 @@ local function capText(c)
     return 'Not capping: in Dynamic and Auto frame generation, DLSS picks the multiplier itself, and a cap would '
       .. 'push it to the highest one. Pick Fixed to use this.'
   elseif c.why == 'low' then
-    return string.format('Not capping: %dx on a %d Hz display would leave fewer than 30 rendered fps, which '
+    return string.format('Not capping: %dx on a %d Hz display would leave fewer than 60 rendered fps, which '
       .. 'smears edges and adds lag. Pick a lower multiplier to use this.', c.mult or 0, c.refresh or 0)
   end
   if not c.target then
@@ -1426,31 +1325,6 @@ local function drawRt(st)
     ui.dimWrapped('To add it, close the game, open the Frame Warp installer and click "Add ray tracing". It downloads '
       .. 'about 4 MB and starts switched off.')
     return
-  end
-  if r.crash and not r.on then
-    local when = r.crash == 'running' and 'while ray tracing was on' or ('during ' .. r.crash)
-    ui.colored(ORANGE, 'The game closed last time ' .. when .. (r.fault and (' (' .. r.fault .. ')') or '') .. '.')
-    if (r.crashes or 0) >= 2 then
-      ui.dimWrapped('That has happened ' .. r.crashes .. ' times in a row, so ray tracing may not work on this PC. '
-        .. 'ReShade.log in the Bin64 folder says what went wrong. Send it to whoever helps you with this mod.')
-    else
-      ui.dimWrapped('Quality is back on Low. ReShade.log in the Bin64 folder says what went wrong.')
-    end
-    if r.needsRetry and ui.button(((r.crashes or 0) >= 2 and 'Try anyway' or 'Try again at Low quality') .. '##fwrtretry') then M.retryRt() end
-    ui.spacing()
-  elseif r.failed and not r.on then
-    ui.colored(ORANGE, 'It switched itself off: ' .. r.failed .. '.')
-    ui.spacing()
-  elseif r.needsFgOff then
-    ui.colored(ORANGE, r.preloadFailed and 'Loading it with the game stopped BeamNG from starting, so that is off again.'
-      or 'With frame generation on, ray tracing has to load with the game.')
-    ui.dimWrapped(r.preloadFailed
-      and 'Turn frame generation off in the DLSS 5 tab (that applies at once), then turn ray tracing on in a map.'
-      or 'Turn on "Load it with the game" below and restart BeamNG. Or turn frame generation off in the DLSS 5 tab, which applies at once.')
-    ui.spacing()
-  elseif not r.inLevel then
-    ui.dimWrapped('Load a map to turn it on. Menus have no 3D scene for it to trace.')
-    ui.spacing()
   end
   drawGroups(GROUPS_RT, rtByKey, r.values, M.setRt)
   ui.separator()
@@ -1633,7 +1507,7 @@ local function drawWindow()
         if im.BeginTabItem('DLSS 5') then drawDlss(st); im.EndTabItem() end
         if im.BeginTabItem('Frame Warp') then drawWarp(st); im.EndTabItem() end
         if im.BeginTabItem('LOD') then drawLod(st, true); im.EndTabItem() end
-        if RT_AVAILABLE and im.BeginTabItem('Ray tracing') then drawRt(st); im.EndTabItem() end
+        if im.BeginTabItem('Ray tracing') then drawRt(st); im.EndTabItem() end
         if im.BeginTabItem('Overlay and keys') then drawSetup(st); im.EndTabItem() end
         im.EndTabBar()
       end
@@ -1641,7 +1515,7 @@ local function drawWindow()
       ui.colored(GREEN, 'DLSS 5'); drawDlss(st); ui.separator()
       ui.colored(GREEN, 'Frame Warp'); drawWarp(st); ui.separator()
       ui.colored(GREEN, 'LOD'); drawLod(st, true); ui.separator()
-      if RT_AVAILABLE then ui.colored(GREEN, 'Ray tracing'); drawRt(st); ui.separator() end
+      ui.colored(GREEN, 'Ray tracing'); drawRt(st); ui.separator()
       ui.colored(GREEN, 'Overlay and keys'); drawSetup(st)
     end
   end)
@@ -1869,22 +1743,14 @@ function M.onSettingsChanged()
 end
 
 -- Frame generation on/off picked in the panel is written as the game closes, so it starts with the new value.
--- A normal exit isn't a crash: remove the hub's ray tracing note so the next start doesn't count one.
-local function clearRtGuard() pcall(function() if FS.removeFile and FS:fileExists(RT_GUARD) then FS:removeFile(RT_GUARD) end end) end
-function M.onExit() applyPendingFg('game closing'); restoreCap(); closeSession(); clearRtGuard() end
-function M.onPreExit() applyPendingFg('game closing'); restoreCap(); closeSession(); clearRtGuard() end
+function M.onExit() applyPendingFg('game closing'); restoreCap(); closeSession() end
+function M.onPreExit() applyPendingFg('game closing'); restoreCap(); closeSession() end
 
 function M.onClientPostStartMission()
-  inLevel = true
   if lod then pcall(lod.levelLoaded) end
-end
-function M.onClientEndMission()
-  inLevel = false
-  rtSwitchOffForMenu()
 end
 
 function M.onExtensionLoaded()
-  pcall(function() if getMissionFilename and getMissionFilename() ~= '' then inLevel = true end end)
   pcall(loadPrefs)
   pcall(loadLastSession)
   local okR, r = pcall(detectRenderer)
