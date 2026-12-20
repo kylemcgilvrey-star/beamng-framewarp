@@ -10,7 +10,7 @@ namespace FrameWarpInstaller;
 // What changed in 3.0: the in-game panel (F3), keys that don't clash with BeamNG, and a pinned Reflex2Warp release.
 internal static class V3
 {
-	public const string AppVersion = "3.1.7";
+	public const string AppVersion = "3.1.8";
 
 	// The Reflex2Warp release the in-game panel's live settings are tested against.
 	public const string Reflex2WarpTag = "v0.5.0";
@@ -153,8 +153,26 @@ internal static class V3
 			Extras.IniSet(lines, "FrameWarpForBeamNG", "CameraDefaults316", "1");
 			log("Frame Warp no longer warps the scenery while you drive, and gets GPU priority");
 		}
+		// 3.1.8: twice the game closed with "device removed" about 40 ms after Frame Warp started its own presentation (a
+		// second swap chain on top of the game), right after another component created a D3D11On12 device on that
+		// presenter thread. "In the game's frames" warps the game's own frames, makes no second swap chain, and still aims
+		// each frame at the newest mouse position. Switch to it once; "prefer clean warp" adds latency, so back to Auto.
+		if (Get(lines, "FrameWarpForBeamNG", "GameFrames318") == null)
+		{
+			Extras.IniSet(lines, "Reflex2Warp", "PresentMode", "0");
+			if (ParseD(Get(lines, "Reflex2Warp", "CleanWarp")) == 2) Extras.IniSet(lines, "Reflex2Warp", "CleanWarp", "1");
+			Extras.IniSet(lines, "FrameWarpForBeamNG", "GameFrames318", "1");
+			log("Frame Warp now warps the game's own frames (its separate window closed the game twice)");
+		}
 		File.WriteAllLines(ini, lines, Utf8);
 		return created;
+	}
+
+	static double ParseD(string v)
+	{
+		double d;
+		return v != null && double.TryParse(v.Trim(), System.Globalization.NumberStyles.Float,
+			System.Globalization.CultureInfo.InvariantCulture, out d) ? d : double.NaN;
 	}
 
 	static bool UsableKey(string v)

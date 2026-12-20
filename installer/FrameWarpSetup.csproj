@@ -15,7 +15,7 @@
     <AssemblyTitle>Frame Warp for BeamNG Setup</AssemblyTitle>
     <Company>Frame Warp for BeamNG (unofficial community mod)</Company>
     <Copyright>Unofficial community mod. Not affiliated with NVIDIA or BeamNG.</Copyright>
-    <Version>3.1.7</Version>
+    <Version>3.1.8</Version>
     <DebugType>none</DebugType>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
     <NoWarn>$(NoWarn);CS0168;CS0219;CS8981;CA1416</NoWarn>

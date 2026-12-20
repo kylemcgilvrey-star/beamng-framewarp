@@ -1,7 +1,7 @@
 {
   "name": "Frame Warp",
   "author": "Frame Warp for BeamNG",
-  "version": "3.1.7",
+  "version": "3.1.8",
   "description": "Adjust DLSS 5 and Frame Warp live. F3 opens and closes it. Unofficial community mod.",
   "directive": "frameWarpPanel",
   "domElement": "<frame-warp-panel></frame-warp-panel>",

@@ -9,7 +9,7 @@
 local M = {}
 
 local TAG = 'FrameWarp'
-local VERSION = '3.1.7'
+local VERSION = '3.1.8'
 local DIR = '/settings/framewarp/'
 local STATUS_FILE = DIR .. 'fw_status.json'
 local REQUEST_FILE = DIR .. 'fw_request.json'
@@ -63,8 +63,11 @@ local warp = {
   {key = 'Enabled', kind = 'bool', label = 'Frame Warp', default = true},
   {key = 'LatencyReduction', kind = 'float', min = 0, max = 1, step = 0.05, fmt = '%.2f', label = 'Latency reduction', default = 0.0,
     help = '0 = smoothest camera, 1 = newest mouse position (Reflex 2 style, larger warps at low fps)'},
-  {key = 'PresentMode', kind = 'choice', label = 'Presentation', default = 1,
-    choices = {{1, 'Own presentation'}, {0, "In the game's frames"}}},
+  {key = 'PresentMode', kind = 'choice', label = 'Presentation', default = 0,
+    choices = {{0, "In the game's frames"}, {1, 'Own presentation'}},
+    help = "In the game's frames warps each frame once to your newest mouse position, which is where the lower latency "
+      .. 'comes from. Own presentation draws its own frames in a second window, and in BeamNG starting that window twice '
+      .. 'closed the game with a graphics card reset (3.1.6 and 3.1.7).'},
   {key = 'PresentFpsCap', kind = 'int', min = 0, max = 500, step = 5, label = 'Presentation fps cap', default = 0,
     zeroText = 'Display refresh', fmt = '%d fps', showIf = {'PresentMode', 1}},
   {key = 'PresentQueuedFrames', kind = 'int', min = 1, max = 3, step = 1, label = 'Queued frames', default = 2, fmt = '%d',
@@ -111,13 +114,13 @@ for _, o in ipairs(rtOpts) do rtByKey[o.key] = o end
 
 local presets = {
   {id = 'smooth', name = 'Smoothest', desc = 'Calm camera, no extra latency cut',
-    warp = {Enabled = true, PresentMode = 1, LatencyReduction = 0.0, CleanWarp = 1, EdgeBlur = 1.0},
+    warp = {Enabled = true, PresentMode = 0, LatencyReduction = 0.0, CleanWarp = 1, EdgeBlur = 1.0},
     dlss = {BeamNGNativeFG = 2, BeamNGNativeFGMode = 0, BeamNGNativeFGReflex = 1}},
   {id = 'balanced', name = 'Balanced', desc = 'Recommended for most PCs',
-    warp = {Enabled = true, PresentMode = 1, LatencyReduction = 0.5, CleanWarp = 1, EdgeBlur = 1.0},
+    warp = {Enabled = true, PresentMode = 0, LatencyReduction = 0.5, CleanWarp = 1, EdgeBlur = 1.0},
     dlss = {BeamNGNativeFG = 2, BeamNGNativeFGMode = 0, BeamNGNativeFGReflex = 1}},
   {id = 'latency', name = 'Lowest latency', desc = 'Newest mouse position every refresh',
-    warp = {Enabled = true, PresentMode = 1, LatencyReduction = 1.0, CleanWarp = 2, EdgeBlur = 1.5},
+    warp = {Enabled = true, PresentMode = 0, LatencyReduction = 1.0, CleanWarp = 1, EdgeBlur = 1.0},
     dlss = {BeamNGNativeFG = 0, BeamNGNativeFGReflex = 2}},
 }
 
