@@ -1,0 +1,30 @@
+name: Performance Suite build
+
+on:
+  push:
+    branches: [perf-suite]
+    paths: ['suite/**', '.github/workflows/perfsuite.yml']
+  pull_request:
+    paths: ['suite/**', '.github/workflows/perfsuite.yml']
+  workflow_dispatch:
+
+jobs:
+  game-mod:
+    name: Game mod (Lua)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install LuaJIT
+        run: sudo apt-get update && sudo apt-get install -y luajit
+      - name: Syntax check
+        run: |
+          for f in $(find suite -name '*.lua'); do luajit -bl "$f" > /dev/null; done
+      - name: Logic tests
+        run: luajit suite/tests/run_tests.lua suite/game-mod
+      - name: Pack perfsuite.zip
+        run: python3 suite/tools/build_mod_zip.py perfsuite.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: perfsuite-game-mod
+          path: perfsuite.zip
+          if-no-files-found: error

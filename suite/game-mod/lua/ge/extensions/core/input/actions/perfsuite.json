@@ -1,0 +1,19 @@
+{
+  "perfsuite_toggleMenu": {
+    "cat": "perfsuite",
+    "order": 0,
+    "ctx": "tlua",
+    "onDown": "if perfsuite_main then perfsuite_main.toggleMenu() end",
+    "isBasic": true,
+    "title": "Performance Suite menu",
+    "desc": "Open or close the Performance Suite settings menu"
+  },
+  "perfsuite_toggleOverlay": {
+    "cat": "perfsuite",
+    "order": 1,
+    "ctx": "tlua",
+    "onDown": "if perfsuite_main then perfsuite_main.toggleOverlay() end",
+    "title": "Performance Suite overlay",
+    "desc": "Show or hide the FPS and frametime overlay"
+  }
+}

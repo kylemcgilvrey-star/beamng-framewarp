@@ -1,0 +1,9 @@
+{
+  "name": "Keyboard",
+  "vendor": "",
+  "vidpid": "",
+  "devicetype": "keyboard",
+  "bindings": [
+    { "control": "f3", "action": "perfsuite_toggleMenu" }
+  ]
+}
