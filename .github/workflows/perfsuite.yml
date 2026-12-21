@@ -25,10 +25,11 @@ jobs:
         run: g++ -std=c++17 -Wall -Werror -Isuite/native/src suite/native/tests/json_lite_test.cpp -o json_test && ./json_test
       - name: Pack perfsuite.zip
         run: python3 suite/tools/build_mod_zip.py perfsuite.zip
+      # The artifact's own zip is the mod: download it and drop it in the mods folder as it is.
       - uses: actions/upload-artifact@v4
         with:
-          name: perfsuite-game-mod
-          path: perfsuite.zip
+          name: perfsuite
+          path: suite/game-mod/
           if-no-files-found: error
 
   native-addon:
@@ -49,6 +50,6 @@ jobs:
         run: cmake --build build --config Release
       - uses: actions/upload-artifact@v4
         with:
-          name: perfsuite-native-addon
+          name: BNGPerfSuite-addon-for-Bin64
           path: build/Release/BNGPerfSuite.addon64
           if-no-files-found: error

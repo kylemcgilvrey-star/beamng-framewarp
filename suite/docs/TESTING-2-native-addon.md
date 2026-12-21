@@ -6,11 +6,13 @@ add-on support, installed for BeamNG.
 ## Install
 
 1. On GitHub, open **Actions**, then the newest **Performance Suite build** run.
-2. Download **perfsuite-game-mod** and **perfsuite-native-addon**.
-3. Replace `perfsuite.zip` in your mods folder with the new one.
-4. Unzip **perfsuite-native-addon** and put `BNGPerfSuite.addon64` in the same folder as
-   `ReShade64.dll` / `dxgi.dll` (BeamNG's `Bin64` folder, next to `BeamNG.drive.x64.exe`).
-5. Start the game with the Direct3D 12 renderer and load a map.
+2. Download **perfsuite** and **BNGPerfSuite-addon-for-Bin64**.
+3. Put `perfsuite.zip` in your mods folder as it is, replacing the old one. Remove any
+   `perfsuite-game-mod.zip` or `perfsuite-native-addon.zip` from the mods folder.
+4. Unzip **BNGPerfSuite-addon-for-Bin64** and put `BNGPerfSuite.addon64` in BeamNG's `Bin64`
+   folder, next to `dxgi.dll` and `ReShade64.dll`. It does nothing in the mods folder.
+5. Turn off **Frame Warp for BeamNG - in-game** (framewarp_bridge) while testing: it also uses F3.
+6. Start the game with the Direct3D 12 renderer and load a map.
 
 ## Checks
 

@@ -5,15 +5,17 @@ Takes about 10 minutes. Nothing here touches the game's own files.
 ## Install
 
 1. On GitHub, open the repo's **Actions** tab, then the newest **Performance Suite build** run.
-2. Under **Artifacts**, download **perfsuite-game-mod** and unzip it once. You get `perfsuite.zip`.
-   Don't unzip that one.
+2. Under **Artifacts**, download **perfsuite**. Don't unzip it: the downloaded `perfsuite.zip` is the mod.
 3. In the BeamNG launcher, choose **Manage User Folder > Open in Explorer**, open the `mods`
    folder, and put `perfsuite.zip` there.
-4. Start the game with the Direct3D 12 renderer and load any map (West Coast USA has plenty of trees).
+4. While testing, turn off your older **Frame Warp for BeamNG - in-game** mod (framewarp_bridge)
+   in the game's mod manager, because it also uses F3. The suite replaces it.
+5. Start the game with the Direct3D 12 renderer and load any map (West Coast USA has plenty of trees).
 
 ## Checks
 
-1. **Menu:** press F3. The menu fades in. Press F3 again and it fades out. You can drag it around.
+1. **Menu:** press F3. The menu titled **Performance Suite** fades in, with the tabs DLSS, Reflex,
+   LOD, Overlay, Profiles and Help. Press F3 again and it fades out. You can drag it around.
    If F3 does nothing, open Options > Controls, look for **Performance Suite**, and tell me what's
    bound there.
 2. **LOD tab:** each slider shows either `game value`, `x -> y` or `not on this game version`.
