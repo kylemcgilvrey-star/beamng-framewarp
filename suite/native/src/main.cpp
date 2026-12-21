@@ -40,7 +40,7 @@ using namespace reshade::api;
 
 namespace {
 
-constexpr const char *kVersion = "0.2.0";
+constexpr const char *kVersion = "0.2.1";
 
 // ---------------------------------------------------------------- small helpers
 
@@ -159,6 +159,8 @@ device *g_device = nullptr;
 std::atomic<bool> g_streamline{false};      // sl.interposer.dll: Zip's DLSS 5 mod
 std::atomic<bool> g_dlss_g{false};          // sl.dlss_g.dll: its frame generation
 std::atomic<bool> g_reflex2warp{false};     // reflex2warp.addon64: Frame Warp
+std::atomic<bool> g_dlss_loaded{false};     // nvngx_dlss.dll: the game's DLSS is running
+std::atomic<bool> g_dlss_nr_loaded{false};  // nvngx_dlssnr.dll: DLSS 5 neural rendering is running
 std::wstring g_r2w_ini;
 
 // Reflex, touched only on the present thread after setup.
@@ -309,6 +311,8 @@ struct Nvml {
 void check_other_mods() {
 	g_streamline = GetModuleHandleW(L"sl.interposer.dll") != nullptr;
 	g_dlss_g = GetModuleHandleW(L"sl.dlss_g.dll") != nullptr;
+	g_dlss_loaded = GetModuleHandleW(L"nvngx_dlss.dll") != nullptr;
+	g_dlss_nr_loaded = GetModuleHandleW(L"nvngx_dlssnr.dll") != nullptr;
 	HMODULE r2w = GetModuleHandleW(L"reflex2warp.addon64");
 	g_reflex2warp = r2w != nullptr;
 	if (r2w) {
@@ -503,7 +507,8 @@ std::string build_status() {
 	s += "\"gpu\":{\"name\":" + json_lite::quote(g.name) + ",\"driver\":" + json_lite::quote(g.driver)
 		+ ",\"arch\":" + json_lite::quote(g.arch) + ",\"series\":" + std::to_string(g.series) + ",\"nvidia\":" + (nvidia ? "true" : "false") + "},";
 	s += "\"mods\":{\"zipDlss5\":" + std::string(g_streamline ? "true" : "false") + ",\"zipFrameGeneration\":" + (g_dlss_g ? "true" : "false")
-		+ ",\"reflex2warp\":" + (g_reflex2warp ? "true" : "false") + "},";
+		+ ",\"reflex2warp\":" + (g_reflex2warp ? "true" : "false")
+		+ ",\"dlssLoaded\":" + (g_dlss_loaded ? "true" : "false") + ",\"dlss5Loaded\":" + (g_dlss_nr_loaded ? "true" : "false") + "},";
 	s += "\"features\":{";
 	s += "\"reflex\":" + feature(reflex_ok, reflex_reason) + ",";
 	s += "\"fpsLimiter\":" + feature(reflex_ok, reflex_reason) + ",";

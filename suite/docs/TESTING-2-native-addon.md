@@ -18,7 +18,7 @@ add-on support, installed for BeamNG.
 
 1. **Add-on found:** press Home for the ReShade menu, open the **Add-ons** tab. "BeamNG Performance
    Suite" should be listed and ticked.
-2. **Help tab (F3):** "Native add-on connected" with your GPU and driver, add-on version 0.2.0,
+2. **Help tab (F3):** "Native add-on connected" with your GPU and driver, add-on version 0.2.1,
    renderer d3d12, and whether Zip's DLSS 5 mod and Reflex2Warp were found.
 3. **Overlay:** turn it on. Render and Output resolution, PC latency and GPU use should now show
    numbers. With Zip's frame generation on, **Shown** should be about 2x (or 3x, 4x) **Rendered**.

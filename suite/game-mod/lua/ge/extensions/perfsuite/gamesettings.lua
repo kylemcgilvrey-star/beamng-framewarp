@@ -132,7 +132,21 @@ end
 -- true when the game's anti-aliasing setting reads as DLSS, false when it clearly reads as
 -- another mode, nil when the value can't be read or isn't recognisable (for example a number).
 local OTHER_MODES = { 'fxaa', 'smaa', 'fsr', 'xess', 'taa', 'off', 'none', 'msaa' }
+-- Zip's DLSS 5 mod keeps its own settings under these names.
+M.ZIP = { nr = 'BeamNGNativeNR', fg = 'BeamNGNativeFG', fgMode = 'BeamNGNativeFGMode' }
+
+function M.getRaw(key)
+  if not settings or not settings.getValue then return nil end
+  local ok, v = pcall(settings.getValue, key)
+  if ok then return v end
+  return nil
+end
+
 function M.isDlssActive()
+  -- Best evidence first: the native add-on sees the DLSS library loaded in the game.
+  local b = extensions.perfsuite_bridge
+  local mods = b and b.get and b.get('mods')
+  if type(mods) == 'table' and (mods.dlssLoaded or mods.dlss5Loaded) then return true end
   local v = M.get('antialias')
   if v == nil then return nil end
   local s = tostring(v):lower()

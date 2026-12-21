@@ -369,7 +369,7 @@ local req = jsonReadFile('/settings/perfsuite/native_request.json')
 check(req and req.dlss and req.reflex, 'request file for the native add-on written')
 check(B.connected == false and B.supports('reflex') == false, 'no add-on means nothing is offered')
 for i = 1, 3 do
-  jsonWriteFile('/settings/perfsuite/native_status.json', { frame = i, addonVersion = '0.2.0', api = 'd3d12', gpu = { name = 'RTX 5070' }, mods = { zipDlss5 = true },
+  jsonWriteFile('/settings/perfsuite/native_status.json', { frame = i, addonVersion = '0.2.0', api = 'd3d12', gpu = { name = 'RTX 5070' }, mods = { zipDlss5 = true, dlssLoaded = true },
     features = { reflex = true, frameGeneration = { supported = false, reason = 'Needs RTX 40 or newer' }, frameWarp = { supported = true, note = 'Press F8 to switch it.' } },
     frameWarp = { installed = true, enabled = true }, reflexRunning = true,
     stats = { pcLatencyMs = 12.5, outputWidth = 2560, outputHeight = 1440, presentedFps = 144, frameGenActive = true } })
@@ -378,6 +378,9 @@ end
 check(B.connected and B.supports('reflex') and not B.supports('frameGeneration'), 'add-on status read')
 check(B.reason('frameGeneration') == 'Needs RTX 40 or newer', 'add-on reason passed to the menu')
 check(B.supports('frameWarp') and B.note('frameWarp') == 'Press F8 to switch it.', 'add-on note passed to the menu')
+gameSettings.GraphicAntialias = 7
+check(perfsuite_gamesettings.isDlssActive() == true, 'DLSS counts as on when the add-on sees the DLSS library loaded')
+gameSettings.GraphicAntialias = 'dlss'
 for _, tab in ipairs({ 'dlss', 'reflex', 'about' }) do C.set('menu', 'tab', tab); menu.setOpen(true); frames(3) end
 C.set('overlay', 'enabled', true); frames(3); C.set('overlay', 'enabled', false)
 check(errors() == 0 and imState.vars == 0 and imState.colors == 0, 'menu and overlay draw the add-on status without errors')
