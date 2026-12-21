@@ -543,6 +543,8 @@ void draw_overlay(reshade::api::effect_runtime*) {
                                   "Disable if turning becomes unstable or the game slows down.");
         }
         changed(ImGui::Checkbox("Between frames, follow the game's camera (gamepad, keys, movement)", &s.follow_game_camera));
+        changed(ImGui::Checkbox("Turn with the newest raw mouse input (lowest latency, can smear the edges in BeamNG)", &s.mouse_turns));
+        if (!s.mouse_turns) ImGui::TextDisabled("(off: mouse turns are followed through the game's own camera, like a gamepad)");
         if (!s.follow_game_camera) ImGui::TextDisabled("(off: the view turns with the mouse only, around the estimated pivot)");
         ImGui::BeginDisabled(!s.follow_game_camera);
         changed(ImGui::Checkbox("  ...and its movement (warp for movement)", &s.warp_movement));

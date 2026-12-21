@@ -377,7 +377,8 @@ local diag = jsonReadFile('/settings/perfsuite/diagnostics.json')
 check(diag and diag.gameVersion == '0.41.0.0' and diag.classes.GroundCover.count == 1, 'diagnostics report written')
 check(diag and diag.prefs['$pref::TS::detailAdjust'] ~= nil, 'diagnostics lists LOD variables')
 
--- closing animates out and stops drawing
+-- closing animates out and stops drawing (overlay off so only the menu counts)
+C.set('overlay', 'enabled', false)
 menu.setOpen(false)
 local before = imState.begins
 frames(30)
@@ -432,6 +433,42 @@ perfsuite_overlay.render = function() error('boom') end
 frames(3)
 perfsuite_overlay.render = realRender
 check(errors() > 0, 'errors are logged')
+
+-- the overlay still draws when this game's ImGui lacks a window flag
+local savedFlag = ui_imgui.WindowFlags_NoInputs
+ui_imgui.WindowFlags_NoInputs = nil
+local e0 = errors()
+frames(3)
+ui_imgui.WindowFlags_NoInputs = savedFlag
+check(errors() == e0, 'overlay draws without the NoInputs flag')
+
+-- Frame Warp's mouse option is sent with the other settings
+C.set('menu', 'tab', 'reflex'); menu.setOpen(true)
+for i = 1, 3 do
+  jsonWriteFile('/settings/perfsuite/native_status.json', { frame = 1000 + i, addonVersion = '0.4.0', api = 'd3d12', gpu = { name = 'RTX 5070' },
+    mods = { zipDlss5 = true }, features = { frameWarp = true, reflex = true },
+    frameWarp = { installed = true, live = true, enabled = true, latencyReduction = 0, edgeBlur = 1.5, cleanWarp = 2, withFrameGen = true, mouseTurns = false },
+    zipFrameGen = { logFound = true, seen = true, requested = 6, generated = 0, presents = 7200, working = 0 } })
+  frames(20)
+end
+local seqM = C.get('reflex', 'frameWarpSeq')
+imState.sliders['Use newest raw mouse input##fwmouse'] = true
+frames(12)
+local reqM = jsonReadFile('/settings/perfsuite/native_request.json')
+check(reqM.reflex.frameWarpMouseTurns == true and reqM.reflex.frameWarpSeq == seqM + 1, 'raw mouse option sent to Frame Warp')
+C.set('menu', 'tab', 'dlss'); frames(3)
+check(errors() == e0, 'DLSS tab shows Zip\'s frame generation status without errors')
+
+-- settings saved by version 1 start the overlay and get Frame Warp latency reduction 0.5
+local old = jsonReadFile('/settings/perfsuite/config.json')
+old.version = 1; old.overlay.enabled = false; old.reflex.frameWarpStrength = 0
+jsonWriteFile('/settings/perfsuite/config.json', old)
+C.load()
+check(C.get('overlay', 'enabled') == true and C.get('reflex', 'frameWarpStrength') == 0.5 and C.data.version == 2, 'version 1 settings move to version 2 defaults')
+old.version = 2; old.overlay.enabled = false
+jsonWriteFile('/settings/perfsuite/config.json', old)
+C.load()
+check(C.get('overlay', 'enabled') == false, 'version 2 settings keep the overlay choice')
 
 os.execute('rm -rf "' .. USERDIR .. '"')
 print(string.format('%d passed, %d failed', passes, failures))

@@ -12,14 +12,17 @@ local function D() return extensions.perfsuite_diagnostics end
 local function MENU() return extensions.perfsuite_menu end
 
 local errorCount = {}
+M.lastErrors = {}   -- newest error per part, shown on the Help tab
 local function guarded(name, f, ...)
   if (errorCount[name] or 0) > 20 then return end -- stop retrying something that keeps failing
   local ok, err = pcall(f, ...)
   if not ok then
     errorCount[name] = (errorCount[name] or 0) + 1
+    M.lastErrors[name] = tostring(err)
     U().log('E', name .. ': ' .. tostring(err))
   end
 end
+function M.errorStopped(name) return (errorCount[name] or 0) > 20 end
 
 -- Both the game's input action and the ImGui key check below can see the same F3 press,
 -- so a second toggle within a moment is ignored.

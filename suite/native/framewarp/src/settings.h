@@ -15,7 +15,8 @@ struct Settings {
     int present_fps_cap = 0;   // 0: display refresh; positive: manual submissions per second, even above refresh
     // Own presentation: 0 = the camera moves smoothly between the game's frames with the game's own delay (small
     // warps); 1 = aimed at the newest mouse position (Reflex 2 style lowest latency, larger warps at low frame rates).
-    float latency_reduction = 0.0f;
+    // BeamNG Frame Warp default 0.5: half of the game's display delay is taken back (0 only smooths, no lower latency).
+    float latency_reduction = 0.5f;
     bool out_of_band_queue = true;  // tell NVIDIA's driver the presenter's queue runs outside the game's frames
     // Own presentation: create the presenter's queue after NVIDIA's low-latency queue hint (a driver call made for
     // DLSS Frame Generation's queues), so that its short frames get through while the game keeps the GPU busy.
@@ -26,6 +27,12 @@ struct Settings {
     // Both presentation modes: while the mouse rests, turns follow the game's own camera
     // (Streamline constants): a gamepad, keys, or the game turning the camera itself.
     bool follow_game_camera = true;
+    // BeamNG Frame Warp: add raw mouse counts to the warp (Reflex 2 style). BeamNG's cameras ease the mouse in,
+    // so the raw counts run ahead of the camera and the warp overshoots, smearing the screen edges. Off (BeamNG
+    // default): the mouse turns are followed through the game's own camera, the way a gamepad already is.
+    bool mouse_turns = false;
+    // BeamNG Frame Warp: settings defaults version (1: Dec 21, 2026 defaults applied once over older files).
+    int bng_defaults = 1;  // a file without this key gets the defaults once (load_settings)
     bool ue4_camera = true; // UE4 view uniforms only when there is no native camera
     // ...its position too (warp for movement). Off: turning only, a third-person camera orbiting the estimated pivot.
     bool warp_movement = true;

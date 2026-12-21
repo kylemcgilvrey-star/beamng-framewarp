@@ -179,10 +179,16 @@ function M.hasZip()
 end
 
 -- Writes one of Zip's settings the same way the game's own Graphics menu does.
+-- setState is what the Graphics menu uses: it saves the value and tells every mod (Zip's included) that
+-- settings changed, so its runtime gets the new value. setValue alone only stores it.
 function M.setZip(role, value)
   local key = M.ZIP[role]
-  if not key or not settings or not settings.setValue then return false end
-  return pcall(settings.setValue, key, value)
+  if not key or not settings then return false end
+  if settings.setState and pcall(settings.setState, { [key] = value }) then return true end
+  if not settings.setValue then return false end
+  local ok = pcall(settings.setValue, key, value)
+  if ok and extensions and extensions.hook then pcall(extensions.hook, 'onSettingsChanged') end
+  return ok
 end
 
 -- A Zip percentage setting as a 0..1 fraction, whichever unit it uses.

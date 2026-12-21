@@ -10,12 +10,12 @@ local function U() return extensions.perfsuite_util end
 M.DIR = '/settings/perfsuite/'
 M.FILE = M.DIR .. 'config.json'
 M.PROFILE_DIR = M.DIR .. 'profiles/'
-M.SCHEMA_VERSION = 1
+M.SCHEMA_VERSION = 2
 
 -- LOD values are multipliers on the game's own values for the current map (1.0 = unchanged),
 -- except shadowCascades which is a count (0 = leave the game's value).
 M.defaults = {
-  version = 1,
+  version = 2,
   menu = {
     accent = 'teal',        -- teal, blue, orange, green, pink
     opacity = 0.86,
@@ -46,7 +46,8 @@ M.defaults = {
   reflex = {
     mode = 'off',           -- off, on, boost (needs the native add-on)
     frameWarp = true,
-    frameWarpStrength = 0.0,      -- BeamNG Frame Warp "latency reduction": 0 smoothest, 1 newest mouse input
+    frameWarpStrength = 0.5,      -- BeamNG Frame Warp "latency reduction": 0 only smooths (no lower latency), 1 most
+    frameWarpMouseTurns = false,  -- raw mouse turns (lowest latency, smears edges with BeamNG's eased cameras)
     frameWarpEdgeBlur = 1.5,      -- 0 off .. 2
     frameWarpCleanWarp = 2,       -- 0 off, 1 auto, 2 prefer for small turns
     frameWarpWithFrameGen = true, -- also warp frame-generated pictures
@@ -54,7 +55,7 @@ M.defaults = {
     fpsLimit = 0,           -- 0 = no limit
   },
   overlay = {
-    enabled = false,
+    enabled = true,
     fps = true,
     frametime = true,
     renderResolution = true,
@@ -146,6 +147,13 @@ M.sanitize = sanitize
 function M.load()
   local raw = U().readJson(M.FILE)
   M.data = sanitize(M.defaults, raw)
+  -- Version 2 (Dec 21, 2026): the overlay starts on, and Frame Warp's latency reduction starts at 0.5
+  -- (0 only smoothed between frames, which is why it didn't lower latency).
+  if type(raw) == 'table' and (tonumber(raw.version) or 1) < 2 then
+    M.data.overlay.enabled = true
+    if (M.data.reflex.frameWarpStrength or 0) == 0 then M.data.reflex.frameWarpStrength = 0.5 end
+    dirty, saveTimer = true, 0.5
+  end
   M.data.version = M.SCHEMA_VERSION
   return M.data
 end

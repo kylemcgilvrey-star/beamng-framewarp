@@ -65,19 +65,24 @@ end
 function M.render()
   local cfg = C().get('overlay')
   if not cfg.enabled then return end
-  local io = im.GetIO()
+  local io = im.GetIO and im.GetIO()
+  local dw = io and io.DisplaySize and io.DisplaySize.x or 1920
+  local dh = io and io.DisplaySize and io.DisplaySize.y or 1080
   local w, h = 230, 0
   local pad = 14
   local corner = cfg.corner
-  local x = (corner == 'topleft' or corner == 'bottomleft') and pad or (io.DisplaySize.x - w - pad)
-  local y = (corner == 'topleft' or corner == 'topright') and (pad + 40) or (io.DisplaySize.y - 190)
+  local x = (corner == 'topleft' or corner == 'bottomleft') and pad or (dw - w - pad)
+  local y = (corner == 'topleft' or corner == 'topright') and (pad + 40) or (dh - 190)
   im.SetNextWindowPos(im.ImVec2(x, y))
   im.SetNextWindowSize(im.ImVec2(w, h))
   local theme = T() and T().theme
   local pushed = theme and theme.pushOverlay() or nil
-  local flags = im.WindowFlags_NoTitleBar + im.WindowFlags_NoResize + im.WindowFlags_NoMove
-    + im.WindowFlags_NoInputs + im.WindowFlags_NoSavedSettings + im.WindowFlags_AlwaysAutoResize
-    + (im.WindowFlags_NoDocking or 0) + (im.WindowFlags_NoFocusOnAppearing or 0) + (im.WindowFlags_NoNav or 0)
+  -- Any flag this game's ImGui doesn't have counts as 0 (a missing one used to stop the overlay).
+  local flags = 0
+  for _, n in ipairs({ 'NoTitleBar', 'NoResize', 'NoMove', 'NoInputs', 'NoSavedSettings', 'AlwaysAutoResize',
+                       'NoDocking', 'NoFocusOnAppearing', 'NoNav', 'NoBringToFrontOnFocus' }) do
+    flags = flags + (tonumber(im['WindowFlags_' .. n]) or 0)
+  end
   if im.Begin('##psOverlay', nil, flags) then
     pcall(function()
       if cfg.fps then

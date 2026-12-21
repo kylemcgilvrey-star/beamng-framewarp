@@ -15,7 +15,7 @@ local function B() return extensions.perfsuite_bridge end
 local function O() return extensions.perfsuite_overlay end
 local function D() return extensions.perfsuite_diagnostics end
 
-M.VERSION = '0.1.0'
+M.VERSION = "0.2.0"
 
 -- ---------------------------------------------------------------- theme
 
@@ -326,6 +326,18 @@ local function tabDlss()
     if tv then g.setZip('fgTarget', math.floor(tv + 0.5)) end
     tooltip('Used when the frame generation mode is Auto or Dynamic. Set it to your monitor\'s refresh rate.')
     muted('Turning frame generation off, its mode and its Reflex setting stay in Options > Graphics > ZipNativeDLSS for now.')
+    local zfg = b.get('zipFrameGen')
+    if type(zfg) == 'table' and zfg.seen then
+      if (tonumber(zfg.requested) or 0) <= 0 then
+        muted('Zip\'s runtime reports frame generation off right now.')
+      elseif tonumber(zfg.working) == 1 then
+        im.TextColored(OKC(), U().esc(string.format('Frame generation is making frames (%dx asked).', tonumber(zfg.requested) or 0)))
+      elseif tonumber(zfg.working) == 0 then
+        wrapped(string.format('Zip\'s frame generation asks for %dx, but no generated frames are being made. The Help tab lists what to try.', tonumber(zfg.requested) or 0), WARN())
+      end
+    elseif type(zfg) == 'table' and zfg.logFound == false and b.connected then
+      muted('Frame generation status shows here about a minute after a map loads.')
+    end
     if b.stat('frameGenActive') then im.TextColored(OKC(), U().esc(string.format('Frame Generation is running (%.0f shown FPS).', b.stat('presentedFps') or 0))) end
   else
     heading('Frame Generation')
@@ -371,6 +383,7 @@ local function tabReflex()
       C().set('reflex', 'frameWarpEdgeBlur', tonumber(fw.edgeBlur) or cfgr.frameWarpEdgeBlur)
       C().set('reflex', 'frameWarpCleanWarp', tonumber(fw.cleanWarp) or cfgr.frameWarpCleanWarp)
       C().set('reflex', 'frameWarpWithFrameGen', fw.withFrameGen ~= false)
+      C().set('reflex', 'frameWarpMouseTurns', fw.mouseTurns == true)
       C().set('reflex', key, value)
       C().set('reflex', 'frameWarpSeq', (C().get('reflex', 'frameWarpSeq') or 0) + 1)
     end
@@ -379,7 +392,13 @@ local function tabReflex()
     tag('live', true)
     local st = slider('fwstrength', 'Latency reduction', tonumber(fw.latencyReduction) or 0, 0, 1, '%.2f', fw.enabled == true)
     if st then send('frameWarpStrength', st) end
-    tooltip('0 is smoothest and warps least. 1 follows your newest mouse movement most closely, with bigger warps.')
+    tooltip('How much of the delay between your input and the screen Frame Warp takes back. 0 only smooths the camera between frames and doesn\'t lower latency. Higher lowers latency more, with bigger warps at the screen edges.')
+    if (tonumber(fw.latencyReduction) or 0) == 0 and fw.enabled == true then
+      wrapped('At 0 Frame Warp only smooths the camera; it doesn\'t lower latency. Try 0.5.', WARN())
+    end
+    local mt = checkbox('fwmouse', 'Use newest raw mouse input', fw.mouseTurns == true, fw.enabled == true)
+    if mt ~= nil then send('frameWarpMouseTurns', mt) end
+    tooltip('Off (recommended in BeamNG): mouse turns follow the game\'s own camera, the way a controller does, which keeps the edges clean. On: lowest latency with the mouse, but BeamNG eases mouse turns in, so fast turns smear the edges.')
     local eb = slider('fwedge', 'Edge blur', tonumber(fw.edgeBlur) or 1.5, 0, 2, '%.1f', fw.enabled == true)
     if eb then send('frameWarpEdgeBlur', eb) end
     tooltip('Mirrors and softens the strip of screen edge a warp uncovers. Higher hides more smearing at the edges.')
@@ -469,6 +488,9 @@ end
 local function tabOverlay()
   local cfg = C().get('overlay')
   heading('Performance overlay')
+  local main = extensions.perfsuite_main
+  local oerr = main and main.lastErrors and main.lastErrors.overlay
+  if oerr then wrapped('The overlay hit an error: ' .. oerr, WARN()) end
   local en = checkbox('ovon', 'Show overlay', cfg.enabled, true)
   if en ~= nil then C().set('overlay', 'enabled', en) end
   tooltip('You can also bind a key to it in Options > Controls > Performance Suite.')
@@ -590,6 +612,18 @@ local function tabAbout()
   end
   im.Text(U().esc('Game version: ' .. tostring(beamng_versionb or beamng_version or 'unknown')))
   im.Text(U().esc('Suite version: ' .. M.VERSION))
+  local main = extensions.perfsuite_main
+  if main and main.lastErrors and next(main.lastErrors) then
+    heading('Problems seen')
+    for name, err in pairs(main.lastErrors) do
+      wrapped(name .. (main.errorStopped(name) and ' (stopped)' or '') .. ': ' .. err, WARN())
+    end
+  end
+
+  heading('If frame generation makes no frames')
+  muted('1. In Options > Graphics, check DLSS is picked and the ZipNativeDLSS frame generation is on.')
+  muted('2. Play in Borderless or Fullscreen with V-Sync off in the game.')
+  muted('3. Quit the game, move BNGFrameWarp.addon64 out of Bin64, and test again. If it works then, BeamNG Frame Warp is the cause. Put the file back and report it with the ReShade.log file in Bin64.')
 
   heading('Diagnostics')
   if im.Button('Run diagnostics##psDiag') then

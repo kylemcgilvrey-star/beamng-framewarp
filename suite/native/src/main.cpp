@@ -40,7 +40,7 @@ using namespace reshade::api;
 
 namespace {
 
-constexpr const char *kVersion = "0.3.0";
+constexpr const char *kVersion = "0.4.0";
 
 // ---------------------------------------------------------------- small helpers
 
@@ -134,6 +134,7 @@ struct Request {
 	bool fw_enabled = true;
 	double fw_strength = 0, fw_edge_blur = 1.5, fw_clean = 2;
 	bool fw_with_fg = true;
+	bool fw_mouse = false;           // raw mouse turns (off: followed through the game's camera)
 };
 
 struct GpuInfo {
@@ -182,6 +183,18 @@ std::atomic<double> g_presented_fps{0};
 std::atomic<double> g_latency_ms{-1};
 std::atomic<double> g_ai_frame_ms{0};
 std::atomic<double> g_gpu_usage{-1};
+
+// Zip's frame generation, from the "FG status" lines its runtime writes to BeamNG.NativeDLSS.log
+// (about once a minute: presents, generated frames and the requested multiplier, counted since start).
+struct ZipFg {
+	bool seen = false;        // a status line from this game process
+	int requested = 0;        // what Zip asked Streamline for (0 off, 2..6)
+	double generated = 0, presents = 0;
+	double prev_generated = -1, prev_presents = -1;
+	int working = -1;         // 1 generating, 0 asked for but no generated frames, -1 not known yet
+	std::wstring log;
+};
+ZipFg g_zipfg;
 
 // ---------------------------------------------------------------- user folder
 
@@ -381,6 +394,81 @@ void read_latency() {
 
 void worker_main();
 
+// ---------------------------------------------------------------- Zip's frame generation status
+
+// The newest BeamNG.NativeDLSS.log among the places Zip's runtime may write it.
+std::wstring find_zip_log() {
+	const std::wstring bin = folder_of(module_path(nullptr));
+	std::vector<std::wstring> c = { bin + L"BeamNG.NativeDLSS.log", bin + L"BeamNGNative\\BeamNG.NativeDLSS.log",
+		bin + L"..\\BeamNG.NativeDLSS.log" };
+	std::wstring user;
+	{ std::lock_guard<std::mutex> lock(g_mx); user = g_user_folder; }
+	if (!user.empty()) {
+		// user = ...\current\settings\perfsuite\ : the log may sit in current\ or settings\beamngNative\.
+		const std::wstring settings = folder_of(user.substr(0, user.size() - 1));
+		const std::wstring current = folder_of(settings.substr(0, settings.size() - 1));
+		c.push_back(current + L"BeamNG.NativeDLSS.log");
+		c.push_back(settings + L"beamngNative\\BeamNG.NativeDLSS.log");
+	}
+	std::wstring best;
+	uint64_t best_t = 0;
+	for (const auto &p : c) { const uint64_t t = write_time(p); if (t > best_t) { best_t = t; best = p; } }
+	return best;
+}
+
+// Reads the end of the log and keeps the newest "FG status" line of this process.
+void check_zip_fg() {
+	if (!g_streamline) return;
+	ZipFg z;
+	{ std::lock_guard<std::mutex> lock(g_mx); z = g_zipfg; }
+	if (z.log.empty() || !file_exists(z.log)) z.log = find_zip_log();
+	if (z.log.empty()) { std::lock_guard<std::mutex> lock(g_mx); g_zipfg = z; return; }
+	HANDLE f = CreateFileW(z.log.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+	if (f == INVALID_HANDLE_VALUE) return;
+	LARGE_INTEGER size = {};
+	GetFileSizeEx(f, &size);
+	const LONGLONG want = 96 * 1024;
+	LARGE_INTEGER pos;
+	pos.QuadPart = size.QuadPart > want ? size.QuadPart - want : 0;
+	SetFilePointerEx(f, pos, nullptr, FILE_BEGIN);
+	std::string text(size_t(size.QuadPart - pos.QuadPart), '\0');
+	DWORD got = 0;
+	const BOOL ok = text.empty() ? FALSE : ReadFile(f, &text[0], DWORD(text.size()), &got, nullptr);
+	CloseHandle(f);
+	if (!ok) return;
+	text.resize(got);
+	const std::string pid = "pid=" + std::to_string(GetCurrentProcessId()) + "]";
+	const size_t at = text.rfind("FG status");
+	size_t line = at == std::string::npos ? std::string::npos : text.rfind('\n', at);
+	line = line == std::string::npos ? 0 : line + 1;
+	if (at == std::string::npos || text.substr(line, at - line).find(pid) == std::string::npos) {
+		std::lock_guard<std::mutex> lock(g_mx); g_zipfg.log = z.log; return;
+	}
+	const size_t end = text.find('\n', at);
+	const std::string l = text.substr(at, end == std::string::npos ? std::string::npos : end - at);
+	auto num = [&](const char *key) {
+		const size_t k = l.find(key);
+		return k == std::string::npos ? -1.0 : std::atof(l.c_str() + k + std::strlen(key));
+	};
+	const double presents = num("presents="), generated = num("generated="), requested = num("requested=");
+	if (presents < 0 || generated < 0 || requested < 0) return;
+	if (presents != z.presents || !z.seen) {
+		z.prev_presents = z.seen ? z.presents : -1;
+		z.prev_generated = z.seen ? z.generated : -1;
+	}
+	z.seen = true;
+	z.presents = presents;
+	z.generated = generated;
+	z.requested = int(requested);
+	if (z.requested <= 0) z.working = -1;
+	else if (z.prev_presents >= 0) z.working = generated > z.prev_generated ? 1 : 0;
+	else z.working = generated > 0 ? 1 : 0;
+	std::lock_guard<std::mutex> lock(g_mx);
+	if (g_zipfg.working != z.working && z.working == 0)
+		log_line(reshade::log::level::warning, "Zip's frame generation asks for " + std::to_string(z.requested) + "x, but Streamline made no generated frames");
+	g_zipfg = z;
+}
+
 // ---------------------------------------------------------------- ReShade events
 
 // The game makes short-lived test devices at start-up, and ReShade loads and unloads add-ons
@@ -486,7 +574,8 @@ std::string build_status() {
 	GpuInfo g;
 	std::wstring r2w_ini;
 	Request req;
-	{ std::lock_guard<std::mutex> lock(g_mx); g = g_gpu; r2w_ini = g_r2w_ini; req = g_req; }
+	ZipFg zfg;
+	{ std::lock_guard<std::mutex> lock(g_mx); g = g_gpu; r2w_ini = g_r2w_ini; req = g_req; zfg = g_zipfg; }
 	const bool nvidia = g.vendor == 0x10DE;
 	std::string base_reason;
 	if (!g_is_d3d12) base_reason = "Needs the Direct3D 12 renderer. Pick Launch (D3D12 renderer) in the BeamNG launcher.";
@@ -500,7 +589,7 @@ std::string build_status() {
 	std::string fw_reason = base_reason;
 	const bool fw_any = g_bngfw || g_reflex2warp;
 	if (fw_reason.empty() && !fw_any) fw_reason = "Needs BeamNG Frame Warp (BNGFrameWarp.addon64 in Bin64), which the installer adds.";
-	bool fw_enabled = false, fw_with_fg = true;
+	bool fw_enabled = false, fw_with_fg = true, fw_mouse = false;
 	int fw_key = g_bngfw ? 0x75 : 0x77, fw_clean = 1;
 	double fw_strength = 0, fw_edge = 1;
 	if (fw_any && !r2w_ini.empty()) {
@@ -515,6 +604,7 @@ std::string build_status() {
 		fw_edge = get(L"EdgeBlur", g_bngfw ? L"1.5" : L"1");
 		fw_clean = int(get(L"CleanWarp", g_bngfw ? L"2" : L"1"));
 		fw_with_fg = get(L"FrameGenerationSupport", L"1") != 0;
+		fw_mouse = get(L"MouseTurns", L"0") != 0;
 	}
 	std::string fw_key_name = (fw_key >= VK_F1 && fw_key <= VK_F24) ? "F" + std::to_string(fw_key - VK_F1 + 1) : "its toggle key";
 
@@ -547,7 +637,10 @@ std::string build_status() {
 		+ ",\"name\":" + json_lite::quote(g_bngfw ? "BeamNG Frame Warp" : (g_reflex2warp ? "Reflex2Warp" : ""))
 		+ ",\"enabled\":" + (fw_enabled ? "true" : "false") + ",\"latencyReduction\":" + json_lite::num(fw_strength)
 		+ ",\"edgeBlur\":" + json_lite::num(fw_edge) + ",\"cleanWarp\":" + std::to_string(fw_clean)
-		+ ",\"withFrameGen\":" + (fw_with_fg ? "true" : "false") + "},";
+		+ ",\"withFrameGen\":" + (fw_with_fg ? "true" : "false") + ",\"mouseTurns\":" + (fw_mouse ? "true" : "false") + "},";
+	s += "\"zipFrameGen\":{\"logFound\":" + std::string(zfg.log.empty() ? "false" : "true") + ",\"seen\":" + (zfg.seen ? "true" : "false")
+		+ ",\"requested\":" + std::to_string(zfg.requested) + ",\"generated\":" + json_lite::num(zfg.generated)
+		+ ",\"presents\":" + json_lite::num(zfg.presents) + ",\"working\":" + std::to_string(zfg.working) + "},";
 	s += "\"reflexRunning\":" + std::string(g_reflex_running ? "true" : "false") + ",";
 	s += "\"stats\":{";
 	s += "\"outputWidth\":" + std::to_string(g_out_w.load()) + ",\"outputHeight\":" + std::to_string(g_out_h.load());
@@ -578,6 +671,7 @@ void read_request(const std::wstring &folder) {
 	r.fw_edge_blur = rf["frameWarpEdgeBlur"].as_number(1.5);
 	r.fw_clean = rf["frameWarpCleanWarp"].as_number(2);
 	r.fw_with_fg = rf["frameWarpWithFrameGen"].as_bool(true);
+	r.fw_mouse = rf["frameWarpMouseTurns"].as_bool(false);
 	std::wstring fw_folder;
 	bool send_fw = false;
 	{
@@ -590,16 +684,16 @@ void read_request(const std::wstring &folder) {
 		fw_folder = g_bngfw_folder;
 	}
 	if (send_fw && !fw_folder.empty()) {
-		char b[320];
-		std::snprintf(b, sizeof(b), "[Control]\r\nEnabled=%d\r\nLatencyReduction=%.3f\r\nEdgeBlur=%.3f\r\nCleanWarp=%d\r\nFrameGenerationSupport=%d\r\nSeq=%.0f\r\n",
-			r.fw_enabled ? 1 : 0, r.fw_strength, r.fw_edge_blur, int(r.fw_clean), r.fw_with_fg ? 1 : 0, r.fw_seq);
+		char b[360];
+		std::snprintf(b, sizeof(b), "[Control]\r\nEnabled=%d\r\nLatencyReduction=%.3f\r\nEdgeBlur=%.3f\r\nCleanWarp=%d\r\nFrameGenerationSupport=%d\r\nMouseTurns=%d\r\nSeq=%.0f\r\n",
+			r.fw_enabled ? 1 : 0, r.fw_strength, r.fw_edge_blur, int(r.fw_clean), r.fw_with_fg ? 1 : 0, r.fw_mouse ? 1 : 0, r.fw_seq);
 		if (write_file_atomic(fw_folder + L"BNGFrameWarp.control.ini", b))
 			log_line(reshade::log::level::info, "Sent Frame Warp settings from the F3 menu");
 	}
 }
 
 void worker_main() {
-	double next_find = 0, next_mods = 0, next_status = 0, next_gpu = 0;
+	double next_find = 0, next_mods = 0, next_status = 0, next_gpu = 0, next_zip = 0;
 	uint64_t request_time = 0;
 	std::wstring folder;
 	while (g_run) {
@@ -609,10 +703,12 @@ void worker_main() {
 			next_find = now + 5000;
 			if (!folder.empty()) {
 				CreateDirectoryW(folder.c_str(), nullptr);
+				{ std::lock_guard<std::mutex> lock(g_mx); g_user_folder = folder; }
 				log_line(reshade::log::level::info, "Talking to the game mod in " + narrow(folder));
 			}
 		}
 		if (now >= next_mods) { check_other_mods(); next_mods = now + 2000; }
+		if (now >= next_zip) { check_zip_fg(); next_zip = now + 3000; }
 		if (now >= next_gpu) { if (g_nvml_ready) g_gpu_usage = g_nvml.usage(); next_gpu = now + 1000; }
 		if (!folder.empty()) {
 			const uint64_t t = write_time(folder + L"native_request.json");

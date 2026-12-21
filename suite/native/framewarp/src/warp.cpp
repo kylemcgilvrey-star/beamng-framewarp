@@ -1628,13 +1628,15 @@ View relative_view(const CamParams& c, int64_t at, const View& turn) {
     if (!c.first_shown || c.picture_period <= 0) return View{0, 0, {}, true, true};
     const float phase = std::clamp(float(at - c.first_shown) / float(c.picture_period), 0.0f, 1.0f);
     const float reach = std::clamp(g_settings.latency_reduction, 0.0f, 1.0f);
-    const bool estimate = g_settings.follow_game_camera && turn.valid && reach < 1.0f;
-    View v{0, 0, {}, true, estimate && reach == 0.0f};
+    // BeamNG Frame Warp: without raw mouse turns the game camera's own motion is always the estimate.
+    const bool raw = g_settings.mouse_turns;
+    const bool estimate = g_settings.follow_game_camera && turn.valid && (reach < 1.0f || !raw);
+    View v{0, 0, {}, true, estimate && (reach == 0.0f || !raw)};
     if (estimate) {
         v.yaw = turn.yaw * phase;
         v.pitch = turn.pitch * phase;
     }
-    if (!estimate || reach > 0) {
+    if (raw && (!estimate || reach > 0)) {
         int64_t x = c.ref_x, y = c.ref_y;
         bool covered = false;
         const int64_t sample = c.ref_qpc + int64_t(double(phase) * c.picture_period);
@@ -1684,7 +1686,7 @@ View presenter_view(int64_t at, CamParams c, GroupRefresh* step = nullptr) {
         View v;
         // Only add raw mouse counts beyond the game's camera when the camera actually follows the mouse;
         // in a cutscene or menu (follows_mouse() == 0) that would rotate a picture the game does not turn.
-        const bool mouse = (!c.direct || keep < 1.0) && mouse_in_use(at) && camera::follows_mouse() == 1;
+        const bool mouse = g_settings.mouse_turns && (!c.direct || keep < 1.0) && mouse_in_use(at) && camera::follows_mouse() == 1;
         float phase = 1.0f;
         bool smooth_pan = false;
         if (camera_view_at(c, aim, at, mouse, c.depth && movement_warped(), v, false,
@@ -1694,6 +1696,8 @@ View presenter_view(int64_t at, CamParams c, GroupRefresh* step = nullptr) {
         }
         if (c.direct) return {};  // never substitute an unrelated raw turn across a cut or a gap
     }
+    // BeamNG Frame Warp: no raw mouse view without the game's camera; show the picture as drawn.
+    if (!g_settings.mouse_turns) return {};
     int64_t x, y;
     const int64_t delay = aim_delay();
     bool sampled = false;
@@ -1819,6 +1823,7 @@ View limit_frame_turn(const CamParams& c, View v, float reach) {
 // The mouse turns the game's camera: counts since the picture's input, not just sensor noise, while the game's camera
 // follows the mouse (not in a cutscene or menu).
 bool mouse_turned(const CamParams& c, int64_t now, int64_t x, int64_t y) {
+    if (!g_settings.mouse_turns) return false;  // BeamNG Frame Warp: mouse followed through the game's camera
     return (x != c.ref_x || y != c.ref_y) && (mouse_in_use(now) || std::abs(x - c.ref_x) + std::abs(y - c.ref_y) >= 3) &&
            camera::follows_mouse() == 1;
 }
@@ -1828,6 +1833,7 @@ bool mouse_turned(const CamParams& c, int64_t now, int64_t x, int64_t y) {
 // Input at a Reflex marker (or at constants arrival) estimates what the game
 // read. Without a paired sample, use measured camera motion when available.
 bool fg_uses_mouse(int64_t now, const GameTarget& target, int64_t x, int64_t y) {
+    if (!g_settings.mouse_turns) return false;  // BeamNG Frame Warp: mouse followed through the game's camera
     const auto& r = target.real;
     return !target.follow || (r.qpc && camera::follows_mouse() == 1 &&
         (mouse_in_use(now) || std::abs(double(x) - double(r.x)) + std::abs(double(y) - double(r.y)) >= 3));

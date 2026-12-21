@@ -15,4 +15,9 @@ Changes from upstream:
 - BeamNG defaults: clean warp "prefer for small turns", edge blur 1.5, toggle key F6 (BeamNG uses F8 to drop
   the camera at the car; a carried-over F8 moves to F6), no trace key.
 
+- Dec 21, 2026: `MouseTurns` setting (off in BeamNG): mouse turns are followed through the game's own camera,
+  like a gamepad, because BeamNG eases mouse input in and raw counts made the warp overshoot and smear the
+  edges. Latency reduction defaults to 0.5 (0 only smooths between frames). Older settings files get these
+  BeamNG defaults once (`BeamNGDefaults=1`), and Frame Warp is switched on.
+
 No NVIDIA runtime files are included. `nvngx_latewarp.dll` still comes from the user's own copy, as upstream.

@@ -26,6 +26,8 @@ void each(Settings& s, F&& f) {
     f("PresentLowLatencyQueue", s.present_low_latency_queue);
     f("PresentQueuedFrames", s.present_queued_frames);
     f("FollowGameCamera", s.follow_game_camera);
+    f("MouseTurns", s.mouse_turns);
+    f("BeamNGDefaults", s.bng_defaults);
     f("UE4Camera", s.ue4_camera);
     f("WarpMovement", s.warp_movement);
     f("WarpMovementThirdPerson", s.warp_movement_third_person);
@@ -88,6 +90,7 @@ void load_settings() {
     bool from_r2w = false;
     if (!moved && !exists(path) && exists(old_r2w)) { path = old_r2w; moved = true; from_r2w = true; }
     if (exists(path)) {
+        g_settings.bng_defaults = 0;  // stays 0 when the file predates the BeamNG defaults
         each(g_settings, [&](const char* key, auto& value) {
             wchar_t wkey[64], wtext[64];
             MultiByteToWideChar(CP_UTF8, 0, key, -1, wkey, 64);
@@ -98,6 +101,17 @@ void load_settings() {
         });
         // F8 drops the camera at the car in BeamNG, so a carried-over F8 toggle moves to F6.
         if (from_r2w && g_settings.toggle_key == 0x77) g_settings.toggle_key = 0x75;
+        // BeamNG defaults, once over a file from Reflex2Warp or an earlier BeamNG Frame Warp: on, half latency
+        // reduction (0 only smooths between frames), mouse followed through the game's camera, warp with FG.
+        if (g_settings.bng_defaults < 1) {
+            g_settings.bng_defaults = 1;
+            g_settings.enabled = true;
+            g_settings.latency_reduction = 0.5f;
+            g_settings.mouse_turns = false;
+            g_settings.fg_support = true;
+            moved = true;  // save below
+            logf(Log::info, "settings: BeamNG defaults applied (on, latency reduction 50%%, mouse through the game's camera)");
+        }
         if (moved) {
             save_settings();
             logf(Log::info, "settings: read %s, saved to %s from now on", utf8(path).c_str(), utf8(ini_path()).c_str());
@@ -177,6 +191,11 @@ void poll_external_control() {
         changed |= v != g_settings.clean_warp;
         g_settings.clean_warp = v;
     }
+    if (read(L"MouseTurns", text)) {
+        const bool v = _wtoi(text) != 0;
+        changed |= v != g_settings.mouse_turns;
+        g_settings.mouse_turns = v;
+    }
     if (read(L"FrameGenerationSupport", text)) {
         const bool v = _wtoi(text) != 0;
         changed |= v != g_settings.fg_support;
@@ -184,8 +203,9 @@ void poll_external_control() {
     }
     if (changed) {
         save_settings();
-        logf(Log::info, "settings: applied from the Performance Suite menu (enabled %d, latency reduction %.2f, edge blur %.2f, clean warp %d, with frame generation %d)",
-             g_settings.enabled ? 1 : 0, double(g_settings.latency_reduction), double(g_settings.edge_blur), g_settings.clean_warp, g_settings.fg_support ? 1 : 0);
+        logf(Log::info, "settings: applied from the Performance Suite menu (enabled %d, latency reduction %.2f, edge blur %.2f, clean warp %d, with frame generation %d, raw mouse %d)",
+             g_settings.enabled ? 1 : 0, double(g_settings.latency_reduction), double(g_settings.edge_blur), g_settings.clean_warp, g_settings.fg_support ? 1 : 0,
+             g_settings.mouse_turns ? 1 : 0);
     }
 }
 
