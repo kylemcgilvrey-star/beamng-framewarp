@@ -393,7 +393,7 @@ check(B.connected == false and B.supports('reflex') == false, 'no add-on means n
 for i = 1, 3 do
   jsonWriteFile('/settings/perfsuite/native_status.json', { frame = i, addonVersion = '0.2.0', api = 'd3d12', gpu = { name = 'RTX 5070' }, mods = { zipDlss5 = true, dlssLoaded = true },
     features = { reflex = true, frameGeneration = { supported = false, reason = 'Needs RTX 40 or newer' }, frameWarp = { supported = true, note = 'Press F8 to switch it.' } },
-    frameWarp = { installed = true, enabled = true }, reflexRunning = true,
+    frameWarp = { installed = true, live = true, enabled = true, latencyReduction = 0, edgeBlur = 1.5, cleanWarp = 2, withFrameGen = true }, reflexRunning = true,
     stats = { pcLatencyMs = 12.5, outputWidth = 2560, outputHeight = 1440, presentedFps = 144, frameGenActive = true } })
   frames(20)
 end
@@ -406,6 +406,16 @@ gameSettings.GraphicAntialias = 'dlss'
 for _, tab in ipairs({ 'dlss', 'reflex', 'about' }) do C.set('menu', 'tab', tab); menu.setOpen(true); frames(3) end
 C.set('overlay', 'enabled', true); frames(3); C.set('overlay', 'enabled', false)
 check(errors() == 0 and imState.vars == 0 and imState.colors == 0, 'menu and overlay draw the add-on status without errors')
+C.set('menu', 'tab', 'reflex'); menu.setOpen(true); frames(3)
+local seq0 = C.get('reflex', 'frameWarpSeq')
+imState.sliders['Edge blur##fwedge'] = 2.0
+frames(12)
+local req2 = jsonReadFile('/settings/perfsuite/native_request.json')
+check(req2.reflex.frameWarpEdgeBlur == 2 and req2.reflex.frameWarpSeq == seq0 + 1 and req2.reflex.frameWarp == true, 'Frame Warp edge blur sent with a new number and the current on/off')
+imState.clicks['Off##fwclean0'] = true
+frames(12)
+req2 = jsonReadFile('/settings/perfsuite/native_request.json')
+check(req2.reflex.frameWarpCleanWarp == 0 and req2.reflex.frameWarpSeq == seq0 + 2, 'clean warp choice sent')
 frames(60 * 4)
 check(B.connected == false, 'a status file that stops updating counts as disconnected')
 

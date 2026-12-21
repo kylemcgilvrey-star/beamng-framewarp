@@ -45,8 +45,12 @@ M.defaults = {
   },
   reflex = {
     mode = 'off',           -- off, on, boost (needs the native add-on)
-    frameWarp = false,
-    frameWarpStrength = 1.0,
+    frameWarp = true,
+    frameWarpStrength = 0.0,      -- BeamNG Frame Warp "latency reduction": 0 smoothest, 1 newest mouse input
+    frameWarpEdgeBlur = 1.5,      -- 0 off .. 2
+    frameWarpCleanWarp = 2,       -- 0 off, 1 auto, 2 prefer for small turns
+    frameWarpWithFrameGen = true, -- also warp frame-generated pictures
+    frameWarpSeq = 0,             -- bumped on every change so the add-on sends it on
     fpsLimit = 0,           -- 0 = no limit
   },
   overlay = {
@@ -73,6 +77,9 @@ M.ranges = {
   ['dlss.renderScale'] = { 0.33, 1.0 },
   ['dlss.sharpness'] = { 0.0, 1.0 },
   ['reflex.frameWarpStrength'] = { 0.0, 1.0 },
+  ['reflex.frameWarpEdgeBlur'] = { 0.0, 2.0 },
+  ['reflex.frameWarpCleanWarp'] = { 0, 2 },
+  ['reflex.frameWarpSeq'] = { 0, 1e9 },
   ['reflex.fpsLimit'] = { 0, 1000 },
 }
 

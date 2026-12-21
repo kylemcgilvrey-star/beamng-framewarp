@@ -53,3 +53,36 @@ jobs:
           name: BNGPerfSuite-addon-for-Bin64
           path: build/Release/BNGPerfSuite.addon64
           if-no-files-found: error
+
+  frame-warp:
+    name: BeamNG Frame Warp (Windows, MSVC)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Get MinHook and the NGX SDK headers
+        shell: bash
+        run: |
+          mkdir -p suite/native/framewarp/deps
+          cd suite/native/framewarp/deps
+          git init -q minhook
+          git -C minhook remote add origin https://github.com/TsudaKageyu/minhook.git
+          git -C minhook fetch -q --depth 1 origin 6c159f4e551edaff1bc00b4dd267fa53bfabca74
+          git -C minhook checkout -q FETCH_HEAD
+          git clone -q --depth 1 --branch v2.12.0 --filter=blob:none --sparse https://github.com/NVIDIA-RTX/Streamline.git Streamline
+          git -C Streamline sparse-checkout set external/ngx-sdk/include
+      - name: Configure
+        run: cmake -S suite/native/framewarp -B build-fw -A x64
+      - name: Build
+        run: cmake --build build-fw --config Release --target BNGFrameWarp BNGFrameWarp_input
+      - name: Collect
+        shell: bash
+        run: |
+          mkdir -p out
+          cp build-fw/Release/BNGFrameWarp.addon64 build-fw/Release/BNGFrameWarp_input.exe out/
+          cp suite/native/framewarp/LICENSE out/BNGFrameWarp-LICENSE.txt
+          cp suite/native/framewarp/THIRD_PARTY_NOTICES.md out/BNGFrameWarp-THIRD_PARTY_NOTICES.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BNGFrameWarp-for-Bin64
+          path: out/
+          if-no-files-found: error

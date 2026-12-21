@@ -40,7 +40,7 @@ using namespace reshade::api;
 
 namespace {
 
-constexpr const char *kVersion = "0.2.1";
+constexpr const char *kVersion = "0.3.0";
 
 // ---------------------------------------------------------------- small helpers
 
@@ -129,6 +129,11 @@ struct Request {
 	int fps_limit = 0;
 	bool gpu_usage = true;
 	double seq = -1;
+	// Frame Warp (BeamNG Frame Warp), sent on when fw_seq changes
+	double fw_seq = -1;
+	bool fw_enabled = true;
+	double fw_strength = 0, fw_edge_blur = 1.5, fw_clean = 2;
+	bool fw_with_fg = true;
 };
 
 struct GpuInfo {
@@ -158,7 +163,9 @@ device *g_device = nullptr;
 // Things other mods bring, checked every couple of seconds (they can load late).
 std::atomic<bool> g_streamline{false};      // sl.interposer.dll: Zip's DLSS 5 mod
 std::atomic<bool> g_dlss_g{false};          // sl.dlss_g.dll: its frame generation
-std::atomic<bool> g_reflex2warp{false};     // reflex2warp.addon64: Frame Warp
+std::atomic<bool> g_reflex2warp{false};     // reflex2warp.addon64: Frame Warp (upstream)
+std::atomic<bool> g_bngfw{false};           // BNGFrameWarp.addon64: our Frame Warp
+std::wstring g_bngfw_folder;
 std::atomic<bool> g_dlss_loaded{false};     // nvngx_dlss.dll: the game's DLSS is running
 std::atomic<bool> g_dlss_nr_loaded{false};  // nvngx_dlssnr.dll: DLSS 5 neural rendering is running
 std::wstring g_r2w_ini;
@@ -313,10 +320,15 @@ void check_other_mods() {
 	g_dlss_g = GetModuleHandleW(L"sl.dlss_g.dll") != nullptr;
 	g_dlss_loaded = GetModuleHandleW(L"nvngx_dlss.dll") != nullptr;
 	g_dlss_nr_loaded = GetModuleHandleW(L"nvngx_dlssnr.dll") != nullptr;
+	HMODULE fw = GetModuleHandleW(L"BNGFrameWarp.addon64");
 	HMODULE r2w = GetModuleHandleW(L"reflex2warp.addon64");
+	g_bngfw = fw != nullptr;
 	g_reflex2warp = r2w != nullptr;
-	if (r2w) {
-		std::lock_guard<std::mutex> lock(g_mx);
+	std::lock_guard<std::mutex> lock(g_mx);
+	if (fw) {
+		g_bngfw_folder = folder_of(module_path(fw));
+		g_r2w_ini = g_bngfw_folder + L"BNGFrameWarp.ini";
+	} else if (r2w) {
 		g_r2w_ini = folder_of(module_path(r2w)) + L"Reflex2Warp.ini";
 	}
 }
@@ -486,12 +498,23 @@ std::string build_status() {
 	const bool reflex_ok = reflex_reason.empty();
 
 	std::string fw_reason = base_reason;
-	if (fw_reason.empty() && !g_reflex2warp) fw_reason = "Needs Reflex2Warp, which the installer adds.";
-	bool fw_enabled = false;
-	int fw_key = 0x77;
-	if (g_reflex2warp && !r2w_ini.empty()) {
-		fw_enabled = GetPrivateProfileIntW(L"Reflex2Warp", L"Enabled", 1, r2w_ini.c_str()) != 0;
-		fw_key = int(GetPrivateProfileIntW(L"Reflex2Warp", L"ToggleKey", 0x77, r2w_ini.c_str()));
+	const bool fw_any = g_bngfw || g_reflex2warp;
+	if (fw_reason.empty() && !fw_any) fw_reason = "Needs BeamNG Frame Warp (BNGFrameWarp.addon64 in Bin64), which the installer adds.";
+	bool fw_enabled = false, fw_with_fg = true;
+	int fw_key = g_bngfw ? 0x75 : 0x77, fw_clean = 1;
+	double fw_strength = 0, fw_edge = 1;
+	if (fw_any && !r2w_ini.empty()) {
+		wchar_t t[64];
+		auto get = [&](const wchar_t *key, const wchar_t *def) {
+			GetPrivateProfileStringW(L"Reflex2Warp", key, def, t, 64, r2w_ini.c_str());
+			return _wtof(t);
+		};
+		fw_enabled = get(L"Enabled", L"1") != 0;
+		fw_key = int(get(L"ToggleKey", g_bngfw ? L"117" : L"119"));
+		fw_strength = get(L"LatencyReduction", L"0");
+		fw_edge = get(L"EdgeBlur", g_bngfw ? L"1.5" : L"1");
+		fw_clean = int(get(L"CleanWarp", g_bngfw ? L"2" : L"1"));
+		fw_with_fg = get(L"FrameGenerationSupport", L"1") != 0;
 	}
 	std::string fw_key_name = (fw_key >= VK_F1 && fw_key <= VK_F24) ? "F" + std::to_string(fw_key - VK_F1 + 1) : "its toggle key";
 
@@ -515,11 +538,16 @@ std::string build_status() {
 	s += "\"reflex\":" + feature(reflex_ok, reflex_reason) + ",";
 	s += "\"fpsLimiter\":" + feature(reflex_ok, reflex_reason) + ",";
 	s += "\"frameWarp\":" + feature(fw_reason.empty(), fw_reason,
-		std::string("Frame Warp is ") + (fw_enabled ? "on" : "off") + ". Press " + fw_key_name + " to switch it, or set its strength in the ReShade menu (Home key).") + ",";
+		g_bngfw ? std::string("Changes apply live. ") + fw_key_name + " also switches it."
+		        : std::string("Frame Warp is ") + (fw_enabled ? "on" : "off") + ". Press " + fw_key_name + " to switch it, or set its strength in the ReShade menu.") + ",";
 	s += "\"frameGeneration\":" + feature(false, fg_reason) + ",";
 	s += "\"presetOverride\":" + feature(false, "Coming in a later version of the suite.");
 	s += "},";
-	s += "\"frameWarp\":{\"installed\":" + std::string(g_reflex2warp ? "true" : "false") + ",\"enabled\":" + (fw_enabled ? "true" : "false") + "},";
+	s += "\"frameWarp\":{\"installed\":" + std::string(fw_any ? "true" : "false") + ",\"live\":" + (g_bngfw ? "true" : "false")
+		+ ",\"name\":" + json_lite::quote(g_bngfw ? "BeamNG Frame Warp" : (g_reflex2warp ? "Reflex2Warp" : ""))
+		+ ",\"enabled\":" + (fw_enabled ? "true" : "false") + ",\"latencyReduction\":" + json_lite::num(fw_strength)
+		+ ",\"edgeBlur\":" + json_lite::num(fw_edge) + ",\"cleanWarp\":" + std::to_string(fw_clean)
+		+ ",\"withFrameGen\":" + (fw_with_fg ? "true" : "false") + "},";
 	s += "\"reflexRunning\":" + std::string(g_reflex_running ? "true" : "false") + ",";
 	s += "\"stats\":{";
 	s += "\"outputWidth\":" + std::to_string(g_out_w.load()) + ",\"outputHeight\":" + std::to_string(g_out_h.load());
@@ -543,9 +571,31 @@ void read_request(const std::wstring &folder) {
 	const double lim = v["reflex"]["fpsLimit"].as_number(0);
 	r.fps_limit = (lim >= 20 && lim <= 1000) ? int(lim) : 0;
 	r.gpu_usage = v["overlay"]["gpuUsage"].as_bool(true);
-	std::lock_guard<std::mutex> lock(g_mx);
-	if (r.reflex_mode != g_req.reflex_mode || r.fps_limit != g_req.fps_limit) g_reflex_dirty = true;
-	g_req = r;
+	const auto &rf = v["reflex"];
+	r.fw_seq = rf["frameWarpSeq"].as_number(-1);
+	r.fw_enabled = rf["frameWarp"].as_bool(true);
+	r.fw_strength = rf["frameWarpStrength"].as_number(0);
+	r.fw_edge_blur = rf["frameWarpEdgeBlur"].as_number(1.5);
+	r.fw_clean = rf["frameWarpCleanWarp"].as_number(2);
+	r.fw_with_fg = rf["frameWarpWithFrameGen"].as_bool(true);
+	std::wstring fw_folder;
+	bool send_fw = false;
+	{
+		std::lock_guard<std::mutex> lock(g_mx);
+		if (r.reflex_mode != g_req.reflex_mode || r.fps_limit != g_req.fps_limit) g_reflex_dirty = true;
+		static bool first = true;
+		send_fw = !first && r.fw_seq != g_req.fw_seq && g_bngfw;
+		first = false;
+		g_req = r;
+		fw_folder = g_bngfw_folder;
+	}
+	if (send_fw && !fw_folder.empty()) {
+		char b[320];
+		std::snprintf(b, sizeof(b), "[Control]\r\nEnabled=%d\r\nLatencyReduction=%.3f\r\nEdgeBlur=%.3f\r\nCleanWarp=%d\r\nFrameGenerationSupport=%d\r\nSeq=%.0f\r\n",
+			r.fw_enabled ? 1 : 0, r.fw_strength, r.fw_edge_blur, int(r.fw_clean), r.fw_with_fg ? 1 : 0, r.fw_seq);
+		if (write_file_atomic(fw_folder + L"BNGFrameWarp.control.ini", b))
+			log_line(reshade::log::level::info, "Sent Frame Warp settings from the F3 menu");
+	}
 }
 
 void worker_main() {

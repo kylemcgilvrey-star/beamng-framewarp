@@ -361,14 +361,46 @@ local function tabReflex()
   if pcl then im.Text(U().esc(string.format('PC latency: %.1f ms', pcl))) end
 
   heading('Frame Warp')
-  if b.supports('frameWarp') then
-    local fw = b.get('frameWarp') or {}
+  local fw = b.get('frameWarp') or {}
+  if b.supports('frameWarp') and fw.live then
+    -- Show what Frame Warp is using now; a change sends all of its settings with a new number.
+    local function send(key, value)
+      local cfgr = C().get('reflex')
+      C().set('reflex', 'frameWarp', fw.enabled == true)
+      C().set('reflex', 'frameWarpStrength', tonumber(fw.latencyReduction) or cfgr.frameWarpStrength)
+      C().set('reflex', 'frameWarpEdgeBlur', tonumber(fw.edgeBlur) or cfgr.frameWarpEdgeBlur)
+      C().set('reflex', 'frameWarpCleanWarp', tonumber(fw.cleanWarp) or cfgr.frameWarpCleanWarp)
+      C().set('reflex', 'frameWarpWithFrameGen', fw.withFrameGen ~= false)
+      C().set('reflex', key, value)
+      C().set('reflex', 'frameWarpSeq', (C().get('reflex', 'frameWarpSeq') or 0) + 1)
+    end
+    local on = checkbox('fwon', 'Frame Warp', fw.enabled == true, true)
+    if on ~= nil then send('frameWarp', on) end
+    tag('live', true)
+    local st = slider('fwstrength', 'Latency reduction', tonumber(fw.latencyReduction) or 0, 0, 1, '%.2f', fw.enabled == true)
+    if st then send('frameWarpStrength', st) end
+    tooltip('0 is smoothest and warps least. 1 follows your newest mouse movement most closely, with bigger warps.')
+    local eb = slider('fwedge', 'Edge blur', tonumber(fw.edgeBlur) or 1.5, 0, 2, '%.1f', fw.enabled == true)
+    if eb then send('frameWarpEdgeBlur', eb) end
+    tooltip('Mirrors and softens the strip of screen edge a warp uncovers. Higher hides more smearing at the edges.')
+    im.Text('Clean warp')
+    local cw = segmented('fwclean', {
+      { id = 0, label = 'Off', hint = 'Always warp to the newest camera' },
+      { id = 1, label = 'Auto', hint = 'Use the clean picture when the recorded input allows it' },
+      { id = 2, label = 'Small turns', hint = 'Prefer the clean picture for small turns. Fewer dotted edges, a little more latency' },
+    }, tonumber(fw.cleanWarp) or 2, fw.enabled == true)
+    if cw then send('frameWarpCleanWarp', cw) end
+    local wf = checkbox('fwfg', 'Also warp frame-generated frames', fw.withFrameGen ~= false, fw.enabled == true)
+    if wf ~= nil then send('frameWarpWithFrameGen', wf) end
+    tooltip('Off pauses Frame Warp while frame generation runs, which avoids most smeared edges at 4x to 6x.')
+    muted(b.note('frameWarp') or '')
+  elseif b.supports('frameWarp') then
     im.TextColored(fw.enabled and OKC() or im.ImVec4(0.62, 0.66, 0.72, 1), fw.enabled and 'Frame Warp is on.' or 'Frame Warp is off.')
     wrapped(b.note('frameWarp') or '')
+    muted('This is the older Reflex2Warp. Install BeamNG Frame Warp to control it from here.')
   else
     muted(b.reason('frameWarp'))
   end
-  muted('Frame Warp comes from Reflex2Warp, so it keeps its own on/off key and settings for now.')
 
   heading('FPS limiter')
   local useNative = b.supports('fpsLimiter')
