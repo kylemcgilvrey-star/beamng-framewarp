@@ -15,7 +15,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install LuaJIT
-        run: sudo apt-get update && sudo apt-get install -y luajit
+        run: |
+          # A third-party package list on the runner can be down; luajit comes from Ubuntu itself.
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources
+          sudo apt-get update || true
+          sudo apt-get install -y luajit
       - name: Syntax check
         run: |
           for f in $(find suite -name '*.lua'); do luajit -bl "$f" > /dev/null; done
