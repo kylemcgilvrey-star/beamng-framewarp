@@ -60,6 +60,19 @@ function M.reason(feature)
   return 'Not supported on this PC.'
 end
 
+-- Extra text for a supported feature, such as how to switch it.
+function M.note(feature)
+  if not M.connected or not M.status or type(M.status.features) ~= 'table' then return nil end
+  local f = M.status.features[feature]
+  if type(f) == 'table' and f.note then return tostring(f.note) end
+  return nil
+end
+
+function M.get(key)
+  if not M.connected or not M.status then return nil end
+  return M.status[key]
+end
+
 function M.stat(name)
   if not M.connected or not M.status or type(M.status.stats) ~= 'table' then return nil end
   return M.status.stats[name]

@@ -289,6 +289,7 @@ local function tabDlss()
   }, cfg.frameGen, fgOk)
   if fg then C().set('dlss', 'frameGen', fg) end
   if not fgOk then muted(b.reason('frameGeneration')) else tag('live', true) end
+  if b.stat('frameGenActive') then im.TextColored(OKC(), U().esc(string.format('Frame Generation is running (%.0f shown FPS).', b.stat('presentedFps') or 0))) end
   muted('DLSS 5 neural rendering comes from Zip\'s DLSS 5 mod and has its own section in Options > Graphics.')
 
   heading('Model preset')
@@ -315,17 +316,19 @@ local function tabReflex()
   }, cfg.mode, rOk)
   if m then C().set('reflex', 'mode', m) end
   if not rOk then muted(b.reason('reflex')) else tag('live', true) end
+  if b.get('reflexRunning') then im.TextColored(OKC(), 'Reflex is running.') end
   local pcl = b.stat('pcLatencyMs')
   if pcl then im.Text(U().esc(string.format('PC latency: %.1f ms', pcl))) end
 
   heading('Frame Warp')
-  local fwOk = b.supports('frameWarp')
-  local on = checkbox('fw', 'Frame Warp', cfg.frameWarp, fwOk)
-  if on ~= nil then C().set('reflex', 'frameWarp', on) end
-  local st = slider('fwstrength', 'Strength', cfg.frameWarpStrength, 0, 1, '%.2f', fwOk and cfg.frameWarp)
-  if st then C().set('reflex', 'frameWarpStrength', st) end
-  tooltip('0 is smoothest. 1 follows your newest mouse input most closely, like Reflex 2.')
-  if not fwOk then muted(b.reason('frameWarp')) end
+  if b.supports('frameWarp') then
+    local fw = b.get('frameWarp') or {}
+    im.TextColored(fw.enabled and OKC() or im.ImVec4(0.62, 0.66, 0.72, 1), fw.enabled and 'Frame Warp is on.' or 'Frame Warp is off.')
+    wrapped(b.note('frameWarp') or '')
+  else
+    muted(b.reason('frameWarp'))
+  end
+  muted('Frame Warp comes from Reflex2Warp, so it keeps its own on/off key and settings for now.')
 
   heading('FPS limiter')
   local useNative = b.supports('fpsLimiter')
@@ -504,6 +507,9 @@ local function tabAbout()
     local gpu = b.status and b.status.gpu or {}
     im.TextColored(OKC(), 'Native add-on connected.')
     if gpu.name then im.Text(U().esc('GPU: ' .. tostring(gpu.name) .. (gpu.driver and ('  driver ' .. tostring(gpu.driver)) or ''))) end
+    im.Text(U().esc('Add-on version: ' .. tostring(b.get('addonVersion') or '?') .. ', renderer: ' .. tostring(b.get('api') or '?')))
+    local mods = b.get('mods') or {}
+    muted(string.format('Zip\'s DLSS 5 mod: %s. Reflex2Warp: %s.', mods.zipDlss5 and 'found' or 'not found', mods.reflex2warp and 'found' or 'not found'))
   else
     muted('Native add-on: not installed. DLSS frame generation, Reflex and Frame Warp controls need it.')
   end

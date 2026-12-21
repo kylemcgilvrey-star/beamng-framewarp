@@ -21,10 +21,34 @@ jobs:
           for f in $(find suite -name '*.lua'); do luajit -bl "$f" > /dev/null; done
       - name: Logic tests
         run: luajit suite/tests/run_tests.lua suite/game-mod
+      - name: Native JSON reader test
+        run: g++ -std=c++17 -Wall -Werror -Isuite/native/src suite/native/tests/json_lite_test.cpp -o json_test && ./json_test
       - name: Pack perfsuite.zip
         run: python3 suite/tools/build_mod_zip.py perfsuite.zip
       - uses: actions/upload-artifact@v4
         with:
           name: perfsuite-game-mod
           path: perfsuite.zip
+          if-no-files-found: error
+
+  native-addon:
+    name: Native add-on (Windows, MSVC)
+    runs-on: windows-latest
+    env:
+      RESHADE_TAG: v6.9.1
+    steps:
+      - uses: actions/checkout@v4
+      - name: Get ReShade and NVAPI headers
+        shell: bash
+        run: |
+          git clone --depth 1 --branch "$RESHADE_TAG" https://github.com/crosire/reshade deps/reshade
+          git clone --depth 1 https://github.com/NVIDIA/nvapi deps/nvapi
+      - name: Configure
+        run: cmake -S suite/native -B build -G "Visual Studio 17 2022" -A x64 -DRESHADE_DIR="${{ github.workspace }}/deps/reshade" -DNVAPI_DIR="${{ github.workspace }}/deps/nvapi"
+      - name: Build
+        run: cmake --build build --config Release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: perfsuite-native-addon
+          path: build/Release/BNGPerfSuite.addon64
           if-no-files-found: error

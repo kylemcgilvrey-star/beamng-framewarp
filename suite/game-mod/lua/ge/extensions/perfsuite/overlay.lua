@@ -92,7 +92,15 @@ function M.render()
       local b = B()
       if cfg.renderResolution then
         local rw, rh = b.stat('renderWidth'), b.stat('renderHeight')
-        if rw and rh then line('Render', string.format('%dx%d', rw, rh))
+        local ow, oh = b.stat('outputWidth'), b.stat('outputHeight')
+        local g = extensions.perfsuite_gamesettings
+        local scale = g and g.isDlssActive() and g.getRenderScale() or nil
+        if not rw and ow and ow > 0 then
+          rw, rh = ow * (scale or 1), oh * (scale or 1)
+        end
+        if rw and rh then
+          line('Render', string.format('%dx%d', math.floor(rw + 0.5), math.floor(rh + 0.5)))
+          if ow and ow > 0 and math.abs(rw - ow) > 1 then line('Output', string.format('%dx%d', ow, oh)) end
         else line('Render', 'needs add-on') end
       end
       if cfg.latency then

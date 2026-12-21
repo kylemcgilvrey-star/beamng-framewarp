@@ -9,8 +9,8 @@ The full research and design notes are in [docs/ARCHITECTURE.md](docs/ARCHITECTU
 
 | Component | State |
 |---|---|
-| Game mod: LOD overhaul, F3 menu, overlay, profiles, diagnostics | Written, logic-tested, waiting for an in-game test |
-| Native add-on (Reflex, Frame Warp, frame generation link, GPU check) | Not started |
+| Game mod: LOD overhaul, F3 menu, overlay, profiles, diagnostics | Tested in game by Kyle (LOD and menu work) |
+| Native add-on: Reflex, FPS limiter, GPU check, live stats, Frame Warp and frame gen status | Written, compile-checked, waiting for an in-game test |
 | Installer | Not started |
 
 ## Folder layout
@@ -31,6 +31,9 @@ suite/
       util.lua          guarded engine calls
     lua/ge/extensions/core/input/actions/perfsuite.json   menu key actions
     settings/inputmaps/keyboard_perfsuite.json            F3 default binding
+  native/          ReShade add-on BNGPerfSuite.addon64 (C++17, CMake, MSVC)
+    src/main.cpp        Reflex, GPU check, stats, status file
+    src/json_lite.hpp   small JSON reader/writer for the two link files
   tests/           LuaJIT tests with stand-ins for the game's APIs
   tools/           build_mod_zip.py
   docs/            architecture and test steps
@@ -47,6 +50,20 @@ To build by hand you need LuaJIT and Python 3:
 luajit suite/tests/run_tests.lua suite/game-mod
 python3 suite/tools/build_mod_zip.py perfsuite.zip
 ```
+
+### Native add-on
+
+Visual Studio 2022 (Desktop C++), CMake 3.20+, and two header checkouts:
+
+```
+git clone --depth 1 --branch v6.9.1 https://github.com/crosire/reshade deps/reshade
+git clone --depth 1 https://github.com/NVIDIA/nvapi deps/nvapi
+cmake -S suite/native -B build -A x64 -DRESHADE_DIR=deps/reshade -DNVAPI_DIR=deps/nvapi
+cmake --build build --config Release
+```
+
+The ReShade tag must not be newer than the ReShade the installer puts in the game, or ReShade
+refuses the add-on. NVAPI is MIT-licensed; no NVIDIA DLLs are built into or shipped with the add-on.
 
 ## Files the mod writes
 
