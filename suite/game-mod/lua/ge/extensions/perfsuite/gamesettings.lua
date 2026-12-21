@@ -166,7 +166,39 @@ end
 -- another mode, nil when the value can't be read or isn't recognisable (for example a number).
 local OTHER_MODES = { 'fxaa', 'smaa', 'fsr', 'xess', 'taa', 'off', 'none', 'msaa' }
 -- Zip's DLSS 5 mod keeps its own settings under these names.
-M.ZIP = { nr = 'BeamNGNativeNR', fg = 'BeamNGNativeFG', fgMode = 'BeamNGNativeFGMode' }
+M.ZIP = {
+  nr = 'BeamNGNativeNR', nrLibrary = 'BeamNGNativeNRLibrary', nrModel = 'BeamNGNativeNRModel', nrStyle = 'BeamNGNativeNRStyle',
+  nrScale = 'BeamNGNativeNRScale', nrStrength = 'BeamNGNativeNRStrength',
+  fg = 'BeamNGNativeFG', fgMode = 'BeamNGNativeFGMode', fgReflex = 'BeamNGNativeFGReflex', fgTarget = 'BeamNGNativeFGTarget',
+  fgWheelStability = 'BeamNGNativeFGWheelStability',
+}
+
+-- True when Zip's DLSS 5 mod is installed (its settings exist).
+function M.hasZip()
+  return M.getRaw and (M.getRaw('BeamNGNativeNR') ~= nil or M.getRaw('BeamNGNativeFG') ~= nil)
+end
+
+-- Writes one of Zip's settings the same way the game's own Graphics menu does.
+function M.setZip(role, value)
+  local key = M.ZIP[role]
+  if not key or not settings or not settings.setValue then return false end
+  return pcall(settings.setValue, key, value)
+end
+
+-- A Zip percentage setting as a 0..1 fraction, whichever unit it uses.
+function M.getZipFraction(role)
+  local v = tonumber(M.getRaw(M.ZIP[role]))
+  if not v then return nil end
+  if v > 1.5 then return v / 100, 'percent' end
+  return v, 'fraction'
+end
+
+function M.setZipFraction(role, f)
+  local _, unit = M.getZipFraction(role)
+  if not unit then return false end
+  f = U().clamp(f, 0, 1)
+  return M.setZip(role, unit == 'percent' and math.floor(f * 100 + 0.5) or f)
+end
 
 function M.getRaw(key)
   if not settings or not settings.getValue then return nil end

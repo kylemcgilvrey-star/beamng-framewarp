@@ -296,15 +296,41 @@ local function tabDlss()
     wrapped('I couldn\'t find the game\'s render resolution setting on this version, so set it in Options > Graphics for now. Running diagnostics on the Help tab tells me its new name.', WARN())
   end
 
-  heading('Frame Generation')
-  local fgOk = b.supports('frameGeneration')
-  local fg = segmented('fg', {
-    { id = 'off', label = 'Off' }, { id = '2x', label = '2x' }, { id = '3x', label = '3x' }, { id = '4x', label = '4x' },
-  }, cfg.frameGen, fgOk)
-  if fg then C().set('dlss', 'frameGen', fg) end
-  if not fgOk then muted(b.reason('frameGeneration')) else tag('live', true) end
-  if b.stat('frameGenActive') then im.TextColored(OKC(), U().esc(string.format('Frame Generation is running (%.0f shown FPS).', b.stat('presentedFps') or 0))) end
-  muted('DLSS 5 neural rendering comes from Zip\'s DLSS 5 mod and has its own section in Options > Graphics.')
+  if g.hasZip() then
+    heading('DLSS 5 (Zip\'s DLSS 5 mod)')
+    local nr = g.getRaw(g.ZIP.nr)
+    local on = checkbox('zipnr', 'Neural rendering', nr == true, nr ~= nil)
+    if on ~= nil then g.setZip('nr', on) end
+    tag('live', true)
+    local st = g.getZipFraction('nrStrength')
+    local sv = slider('zipstrength', 'Intensity', st or 1, 0, 1, '%.2f', st ~= nil and nr == true)
+    if sv then g.setZipFraction('nrStrength', sv) end
+    tooltip('How strongly DLSS 5 changes the lighting and materials. Lower looks closer to the game\'s own image.')
+    local sc = g.getZipFraction('nrScale')
+    local scv = slider('zipscale', 'Processing resolution', sc or 1, 0.25, 1, '%.2f', sc ~= nil and nr == true)
+    if scv then g.setZipFraction('nrScale', scv) end
+    tooltip('Lower runs DLSS 5 at a lower resolution for more FPS.')
+    local style = tonumber(g.getRaw(g.ZIP.nrStyle))
+    muted(string.format('Style: %s. Change it under Options > Graphics > ZipNativeDLSS for now.', style and tostring(style) or 'not found'))
+
+    heading('Frame Generation')
+    local fgv = tonumber(g.getRaw(g.ZIP.fg))
+    local cur = fgv and (tostring(math.floor(fgv)) .. 'x') or nil
+    local pick = segmented('zipfg', {
+      { id = '2x', label = '2x' }, { id = '3x', label = '3x' }, { id = '4x', label = '4x' }, { id = '5x', label = '5x' }, { id = '6x', label = '6x' },
+    }, cur, fgv ~= nil)
+    if pick then g.setZip('fg', tonumber(pick:sub(1, 1))) end
+    tag('live', true)
+    local tgt = tonumber(g.getRaw(g.ZIP.fgTarget))
+    local tv = slider('zipfgtarget', 'Dynamic target FPS', tgt or 240, 30, 480, '%.0f', tgt ~= nil)
+    if tv then g.setZip('fgTarget', math.floor(tv + 0.5)) end
+    tooltip('Used when the frame generation mode is Auto or Dynamic. Set it to your monitor\'s refresh rate.')
+    muted('Turning frame generation off, its mode and its Reflex setting stay in Options > Graphics > ZipNativeDLSS for now.')
+    if b.stat('frameGenActive') then im.TextColored(OKC(), U().esc(string.format('Frame Generation is running (%.0f shown FPS).', b.stat('presentedFps') or 0))) end
+  else
+    heading('Frame Generation')
+    muted('DLSS 5 and frame generation up to 6x come from Zip\'s DLSS 5 mod, which isn\'t installed. The installer can add it.')
+  end
 
   heading('Model preset')
   local prOk = b.supports('presetOverride')

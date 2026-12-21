@@ -96,7 +96,7 @@ scenetree = {
 }
 
 -- Game settings
-local gameSettings = { GraphicAntialias = 'dlss', GraphicRenderScale = 100, GraphicUpscalerSharpness = 25, FPSLimiter = 144, userLanguage = 'en-US' }
+local gameSettings = { BeamNGNativeNR = true, BeamNGNativeNRStrength = 100, BeamNGNativeNRScale = 100, BeamNGNativeNRStyle = 0, BeamNGNativeFG = 6, BeamNGNativeFGTarget = 240, GraphicAntialias = 'dlss', GraphicRenderScale = 100, GraphicUpscalerSharpness = 25, FPSLimiter = 144, userLanguage = 'en-US' }
 local settingsWrites = 0
 settings = {
   getState = function() local t = {}; for k, v in pairs(gameSettings) do t[k] = v end; return t end,
@@ -356,9 +356,16 @@ C.set('menu', 'tab', 'dlss')
 imState.clicks['Performance##dlssmodePerformance'] = true
 frames(2)
 check(gameSettings.GraphicRenderScale == 50 and C.get('dlss', 'mode') == 'Performance', 'DLSS Performance sets 50% render resolution')
-imState.clicks['2x##fg2x'] = true
+imState.clicks['3x##zipfg3x'] = true
 frames(2)
-check(C.get('dlss', 'frameGen') == 'off', 'frame gen stays off without the native add-on')
+check(gameSettings.BeamNGNativeFG == 3, 'picking 3x sets Zip\'s frame generation to 3')
+imState.sliders['Intensity##zipstrength'] = 0.5
+frames(2)
+check(gameSettings.BeamNGNativeNRStrength == 50, 'DLSS 5 intensity written in Zip\'s percent unit')
+imState.sliders['Neural rendering##zipnr'] = false
+frames(2)
+check(gameSettings.BeamNGNativeNR == false, 'neural rendering switch writes Zip\'s setting')
+gameSettings.BeamNGNativeNR = true
 C.set('menu', 'tab', 'profiles')
 imState.clicks['Copy my settings##psCopy'] = true
 frames(2)
