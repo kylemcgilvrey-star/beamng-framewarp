@@ -146,7 +146,7 @@ GpuInfo g_gpu;
 std::wstring g_user_folder;                 // ...\settings\perfsuite\ inside the BeamNG user folder
 std::atomic<bool> g_run{false};
 std::thread g_worker;
-device *g_worker_device = nullptr;          // the device whose lifetime the worker thread follows
+int g_device_count = 0;                     // the worker runs while any device exists
 std::atomic<bool> g_nvml_ready{false};
 
 std::atomic<bool> g_in_beamng{false};
@@ -371,22 +371,24 @@ void worker_main();
 
 // ---------------------------------------------------------------- ReShade events
 
-void start_worker(device *dev) {
-	if (g_worker_device) return;
-	g_worker_device = dev;
+// The game makes short-lived test devices at start-up, and ReShade loads and unloads add-ons
+// with them, so the worker follows the number of live devices and is always joined before
+// ReShade can unload this DLL.
+void start_worker() {
+	if (g_device_count++ > 0) return;
 	g_run = true;
 	g_worker = std::thread(worker_main);
 }
 
 void stop_worker() {
+	if (g_device_count == 0 || --g_device_count > 0) return;
 	g_run = false;
 	if (g_worker.joinable()) g_worker.join();
-	g_worker_device = nullptr;
 }
 
 void on_init_device(device *dev) {
 	if (!g_in_beamng) return;
-	start_worker(dev); // also on D3D11 / Vulkan, so the menu can say why features are off
+	start_worker(); // also on D3D11 / Vulkan, so the menu can say why features are off
 	if (g_device) return;
 	if (dev->get_api() != device_api::d3d12) {
 		log_line(reshade::log::level::warning, "Not Direct3D 12: Reflex and the GPU checks stay off. Pick 'Launch (D3D12 renderer)' in the BeamNG launcher.");
@@ -405,7 +407,7 @@ void on_init_device(device *dev) {
 }
 
 void on_destroy_device(device *dev) {
-	if (dev == g_worker_device) stop_worker();
+	if (g_in_beamng) stop_worker();
 	if (dev != g_device) return;
 	if (g_reflex_running) {
 		NV_SET_SLEEP_MODE_PARAMS p = {};
