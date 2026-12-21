@@ -43,6 +43,13 @@ function FS:findFiles(dir, pattern, depth)
 end
 
 jsonEncode = json.encode
+function writeFile(p, text)
+  local dir = realPath(p):match('^(.*)/')
+  os.execute('mkdir -p "' .. dir .. '"')
+  local f = assert(io.open(realPath(p), 'w')); f:write(text); f:close(); return true
+end
+local toasts = {}
+guihooks = { trigger = function(name, data) if name == 'toastrMsg' then table.insert(toasts, data) end end }
 jsonDecode = json.decode
 function jsonReadFile(p)
   local f = io.open(realPath(p), 'r'); if not f then return nil end
@@ -186,7 +193,16 @@ for _, n in ipairs(loadOrder) do pcall(function() if extensions[n].onExtensionLo
 check(#loadOrder == 9, 'all 9 modules load, got ' .. #loadOrder)
 check(extensions.core_input_categories.perfsuite ~= nil, 'input category registered')
 check(errors() == 0, 'no errors while loading')
+local keyFile = jsonReadFile('/settings/inputmaps/keyboard_perfsuite.json')
+check(keyFile and keyFile.bindings[1].control == 'f3' and keyFile.bindings[1].action == 'perfsuite_toggleMenu', 'F3 binding written to the user folder')
+local actFile = jsonReadFile('/lua/ge/extensions/core/input/actions/perfsuite.json')
+check(actFile and actFile.perfsuite_toggleMenu and actFile.perfsuite_toggleMenu.cat == 'perfsuite', 'menu action written to the user folder')
 fire('onClientPostStartMission', 'levels/test/main.level.json')
+check(#toasts == 1 and toasts[1].msg:find('F3'), 'a toast says the suite loaded')
+perfsuite_main.toggleMenu()
+check(perfsuite_menu.isOpen(), 'toggleMenu opens the menu')
+perfsuite_main.toggleMenu()
+check(not perfsuite_menu.isOpen(), 'toggleMenu closes it again')
 frames(5)
 
 -- ---------------------------------------------------------------- 2. LOD presets

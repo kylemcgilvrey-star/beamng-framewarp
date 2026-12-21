@@ -3,7 +3,7 @@
     "cat": "perfsuite",
     "order": 0,
     "ctx": "tlua",
-    "onDown": "if perfsuite_main then perfsuite_main.toggleMenu() end",
+    "onDown": "local e = perfsuite_main or (extensions and extensions.perfsuite_main); if e then e.toggleMenu() end",
     "isBasic": true,
     "title": "Performance Suite menu",
     "desc": "Open or close the Performance Suite settings menu"
@@ -12,7 +12,7 @@
     "cat": "perfsuite",
     "order": 1,
     "ctx": "tlua",
-    "onDown": "if perfsuite_main then perfsuite_main.toggleOverlay() end",
+    "onDown": "local e = perfsuite_main or (extensions and extensions.perfsuite_main); if e then e.toggleOverlay() end",
     "title": "Performance Suite overlay",
     "desc": "Show or hide the FPS and frametime overlay"
   }
