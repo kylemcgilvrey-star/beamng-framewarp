@@ -413,7 +413,8 @@ local function tabOverlay()
   if c then C().set('overlay', 'corner', c) end
   heading('Right now')
   local o = O()
-  im.Text(U().esc(string.format('%.0f FPS, %.1f ms average, %.1f ms worst', o.fps, o.avgMs, o.maxMs)))
+  im.Text(U().esc(string.format('%.0f rendered FPS, %.1f ms average, %.1f ms worst', o.fps, o.avgMs, o.maxMs)))
+  muted('Rendered FPS counts the frames the game draws. Frames made by Frame Generation show as Shown, once the native add-on is installed.')
   o.drawGraph(contentWidth(), 54)
   if not B().connected then muted('Render resolution, PC latency and GPU use need the native add-on.') end
 end

@@ -80,7 +80,11 @@ function M.render()
     + (im.WindowFlags_NoDocking or 0) + (im.WindowFlags_NoFocusOnAppearing or 0) + (im.WindowFlags_NoNav or 0)
   if im.Begin('##psOverlay', nil, flags) then
     pcall(function()
-      if cfg.fps then line('FPS', string.format('%.0f', M.fps)) end
+      if cfg.fps then
+        line('Rendered', string.format('%.0f fps', M.fps))
+        local shown = B().stat('presentedFps')
+        line('Shown', shown and string.format('%.0f fps', shown) or 'needs add-on')
+      end
       if cfg.frametime then
         line('Frametime', string.format('%.1f ms (1%% low %.0f fps)', M.avgMs, M.p99Ms > 0 and 1000 / M.p99Ms or 0))
         M.drawGraph(w - 24, 36)
@@ -99,8 +103,6 @@ function M.render()
         local g = b.stat('gpuUsage')
         line('GPU', g and string.format('%.0f%%', g) or 'needs add-on')
       end
-      local fg = b.stat('presentedFps')
-      if fg then line('Shown FPS', string.format('%.0f', fg)) end
     end)
   end
   im.End()
