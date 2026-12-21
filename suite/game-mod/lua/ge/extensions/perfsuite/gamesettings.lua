@@ -9,9 +9,9 @@ local function U() return extensions.perfsuite_util end
 
 -- Patterns are matched against lower-case setting names. First match wins.
 local WANTED = {
-  antialias   = { 'antialias', 'upscaler$', 'upscalermode', 'aamode' },
-  renderScale = { 'renderscale', 'resolutionscal', 'renderresolution', 'upscalerscale', 'upscalerrenderscale' },
-  sharpness   = { 'sharpness', 'sharpen' },
+  antialias   = { '^graphicantialias$', 'antialias', 'upscaler$', 'upscalermode', 'aamode' },
+  renderScale = { 'resolutionscal', 'renderscale', 'renderresolution', 'upscalerscale', 'upscalerrenderscale', 'resscale' },
+  sharpness   = { 'upscalersharp', 'sharpness', 'sharpen' },
   fpsLimit    = { 'fpslimit', 'framerate.*limit', 'maxfps', 'framelimit' },
   fpsLimitOn  = { 'fpslimiterenabled', 'framelimiterenabled', 'limitfps' },
   renderer    = { 'renderer', 'gfxdevice', 'graphicsapi' },
@@ -40,15 +40,48 @@ local function getState()
   return nil
 end
 
+-- Settings files the game may keep. Only the key names are used, to learn what the
+-- game calls its settings; values are always read live through settings.getValue.
+local SETTINGS_FILES = { '/settings/cloud/settings.json', '/settings/settings.json', '/settings/defaults.json', '/settings/cloud/defaults.json' }
+M.filesFound = {}
+
+local function keysFromFiles(seen, names)
+  M.filesFound = {}
+  local files = {}
+  for _, f in ipairs(SETTINGS_FILES) do files[f] = true end
+  if FS and FS.findFiles then
+    for _, dir in ipairs({ '/settings/', '/settings/cloud/' }) do
+      local ok, list = pcall(function() return FS:findFiles(dir, '*.json', 0, false, false) end)
+      if ok and type(list) == 'table' then for _, f in ipairs(list) do files[tostring(f)] = true end end
+    end
+  end
+  for f in pairs(files) do
+    if not f:find('perfsuite') and not f:find('inputmaps') then
+      local t = U().readJson(f)
+      if type(t) == 'table' then
+        local n = 0
+        for k, v in pairs(t) do
+          if type(k) == 'string' and type(v) ~= 'table' then
+            n = n + 1
+            if not seen[k] then seen[k] = true; table.insert(names, k) end
+          end
+        end
+        if n > 0 then table.insert(M.filesFound, f .. ' (' .. n .. ')') end
+      end
+    end
+  end
+end
+
 function M.discover()
   M.keys = {}
   local state = getState()
-  local names = {}
+  local names, seen = {}, {}
   if state then
     for k, v in pairs(state) do
-      if type(k) == 'string' and type(v) ~= 'table' and type(v) ~= 'function' then table.insert(names, k) end
+      if type(k) == 'string' and type(v) ~= 'table' and type(v) ~= 'function' and not seen[k] then seen[k] = true; table.insert(names, k) end
     end
   end
+  pcall(keysFromFiles, seen, names)
   table.sort(names)
   M.allKeys = names
   for role, pats in pairs(WANTED) do
@@ -148,7 +181,14 @@ function M.isDlssActive()
   local mods = b and b.get and b.get('mods')
   if type(mods) == 'table' and (mods.dlssLoaded or mods.dlss5Loaded) then return true end
   local v = M.get('antialias')
-  if v == nil then return nil end
+  -- Seen on BeamNG 0.41 (Dec 21, 2026): GraphicAntialias = 4 while the game's menu shows DLSS.
+  if M.keys.antialias == 'GraphicAntialias' and tonumber(v) == 4 then return true end
+  -- Zip's DLSS 5 options only work with DLSS picked, so its settings being on point to DLSS.
+  local nr, fg = M.getRaw(M.ZIP.nr), tonumber(M.getRaw(M.ZIP.fg))
+  if v == nil then
+    if nr == true or (fg and fg > 1) then return true end
+    return nil
+  end
   local s = tostring(v):lower()
   if s:find('dlss') or s:find('dlaa') or s:find('nvidia') then return true end
   for _, m in ipairs(OTHER_MODES) do if s:find(m) then return false end end

@@ -83,6 +83,7 @@ function M.run()
   pcall(function() G().discover() end)
   for role, key in pairs(G().keys) do r.settingsFound[role] = { key = key, value = tostring(G().get(role)) } end
   r.settingsKeyCount = G().allKeys and #G().allKeys or 0
+  r.settingsFiles = G().filesFound
   -- Graphics-looking setting names, so new names can be added after a game update.
   r.graphicsSettings = {}
   for _, k in ipairs(G().allKeys or {}) do

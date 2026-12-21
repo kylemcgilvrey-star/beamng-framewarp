@@ -255,7 +255,11 @@ local function tabDlss()
   muted(raw and ('Game setting: ' .. raw) or 'Game anti-aliasing setting: not found on this version.')
   local mods = b.get('mods')
   if type(mods) == 'table' then
-    muted(string.format('Add-on sees: DLSS %s, DLSS 5 neural rendering %s.', mods.dlssLoaded and 'running' or 'not running', mods.dlss5Loaded and 'running' or 'not running'))
+    if mods.dlssLoaded == nil then
+      muted('Add-on sees: nothing yet. It needs add-on version 0.2.1 or newer in Bin64.')
+    else
+      muted(string.format('Add-on sees: DLSS library %s, DLSS 5 library %s.', mods.dlssLoaded and 'loaded' or 'not seen', mods.dlss5Loaded and 'loaded' or 'not seen'))
+    end
   end
   local nr, fgz = g.getRaw(g.ZIP.nr), g.getRaw(g.ZIP.fg)
   if nr ~= nil or fgz ~= nil then

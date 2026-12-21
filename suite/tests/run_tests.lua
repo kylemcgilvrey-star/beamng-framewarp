@@ -308,7 +308,9 @@ G.discover()
 check(G.keys.antialias == 'GraphicAntialias' and G.keys.renderScale == 'GraphicRenderScale', 'game settings found by name')
 check(G.isDlssActive() == true, 'DLSS detected as active')
 gameSettings.GraphicAntialias = 4
-check(G.isDlssActive() == nil, 'a number we can\'t read is "can\'t tell", not "off"')
+check(G.isDlssActive() == true, 'GraphicAntialias 4 reads as DLSS (seen on 0.41)')
+gameSettings.GraphicAntialias = 9
+check(G.isDlssActive() == nil, 'an unknown number is "can\'t tell", not "off"')
 gameSettings.GraphicAntialias = 'SMAA'
 check(G.isDlssActive() == false, 'another named mode reads as off')
 gameSettings.GraphicAntialias = 'dlss'
@@ -317,6 +319,19 @@ local rs, unit = G.getRenderScale()
 check(near(rs, 1.0) and unit == 'percent', 'render scale read as percent')
 G.setRenderScale(0.5)
 check(gameSettings.GraphicRenderScale == 50, 'render scale written in the game\'s unit')
+
+local realGetState = settings.getState
+settings.getState = nil
+jsonWriteFile('/settings/cloud/settings.json', { GraphicAntialias = 4, GraphicResolutionScaling = 100, GraphicUpscalerSharpness = 75 })
+gameSettings.GraphicResolutionScaling = 100
+G.discover()
+check(G.keys.antialias == 'GraphicAntialias' and G.keys.renderScale == 'GraphicResolutionScaling', 'setting names learned from the settings file, got ' .. tostring(G.keys.renderScale))
+settings.getState = realGetState
+gameSettings.GraphicResolutionScaling = nil
+os.remove(realPath('/settings/cloud/settings.json'))
+gameSettings.GraphicRenderScale = 100
+G.discover()
+check(G.keys.renderScale == 'GraphicRenderScale', 'back to the stand-in names')
 
 -- ---------------------------------------------------------------- 5. menu on every tab
 local menu = perfsuite_menu
