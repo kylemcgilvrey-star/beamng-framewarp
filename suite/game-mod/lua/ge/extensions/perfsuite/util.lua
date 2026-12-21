@@ -33,25 +33,26 @@ end
 -- ---------------------------------------------------------------- TorqueScript globals ($pref::...)
 
 -- Returns the variable as a string, or nil if no API could read it.
+-- BeamNG 0.41 logs TorqueScriptLua.getVar as deprecated, so VariableRegistry is tried first.
 function M.tsGet(name)
-  if TorqueScriptLua and TorqueScriptLua.getVar then
-    local ok, v = pcall(TorqueScriptLua.getVar, name)
-    if ok then return v end
-  end
   if VariableRegistry and VariableRegistry.get then
     local ok, v = pcall(VariableRegistry.get, name)
+    if ok and v ~= nil then return tostring(v) end
+  end
+  if TorqueScriptLua and TorqueScriptLua.getVar then
+    local ok, v = pcall(TorqueScriptLua.getVar, name)
     if ok then return v end
   end
   return nil
 end
 
 function M.tsSet(name, value)
-  if TorqueScriptLua and TorqueScriptLua.setVar then
-    local ok = pcall(TorqueScriptLua.setVar, name, value)
-    if ok then return true end
-  end
   if VariableRegistry and VariableRegistry.set then
     local ok = pcall(VariableRegistry.set, name, value)
+    if ok then return true end
+  end
+  if TorqueScriptLua and TorqueScriptLua.setVar then
+    local ok = pcall(TorqueScriptLua.setVar, name, value)
     if ok then return true end
   end
   return false
