@@ -21,11 +21,27 @@ local function guarded(name, f, ...)
   end
 end
 
-function M.toggleMenu()
+-- Both the game's input action and the ImGui key check below can see the same F3 press,
+-- so a second toggle within a moment is ignored.
+local clock, lastToggle = 0, -1
+
+function M.toggleMenu(source)
   guarded('toggleMenu', function()
+    if clock - lastToggle < 0.25 then return end
+    lastToggle = clock
     MENU().toggle()
-    U().log('I', 'Menu ' .. (MENU().isOpen() and 'opened' or 'closed'))
+    U().log('I', 'Menu ' .. (MENU().isOpen() and 'opened' or 'closed') .. ' (' .. tostring(source or 'input action') .. ')')
   end)
+end
+
+-- Backup for the menu key: ImGui sees F3 even where the game's own controls
+-- don't pass it to the suite (Kyle found F3 worked in the main menu but not while driving).
+local function pollMenuKey()
+  if not C().get('menu', 'keyFallback') then return end
+  local im = ui_imgui
+  if not (im and im.IsKeyPressed and im.Key_F3) then return end
+  local ok, pressed = pcall(im.IsKeyPressed, im.Key_F3, false)
+  if ok and pressed then M.toggleMenu('F3 backup check') end
 end
 
 function M.toggleOverlay()
@@ -77,6 +93,8 @@ end
 
 function M.onUpdate(dtReal, dtSim, dtRaw)
   local dt = dtRaw or dtReal or 0
+  clock = clock + dt
+  guarded('menu key', pollMenuKey)
   guarded('overlay stats', function() O().pushFrame(dtRaw or dtReal) end)
   guarded('config', function() C().tick(dt) end)
   guarded('bridge', function() B().tick(dt) end)

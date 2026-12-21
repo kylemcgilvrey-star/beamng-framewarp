@@ -490,6 +490,9 @@ end
 local function tabAbout()
   heading('Menu key')
   muted('F3 by default. Change it in Options > Controls > Performance Suite.')
+  local kf = checkbox('keyfallback', 'Also open the menu with F3 while driving', C().get('menu', 'keyFallback'), true)
+  if kf ~= nil then C().set('menu', 'keyFallback', kf) end
+  tooltip('A backup check that sees F3 even when the game keeps the key for itself. Turn it off if you rebound the menu and want F3 for something else.')
   heading('Look')
   local acc = segmented('accent', {
     { id = 'teal', label = 'Teal' }, { id = 'blue', label = 'Blue' }, { id = 'orange', label = 'Orange' },

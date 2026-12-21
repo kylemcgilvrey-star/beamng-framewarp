@@ -132,6 +132,8 @@ local im = {
   InputText = function() return false end,
   PlotLines1 = function() end,
   IsItemHovered = function() return false end,
+  IsKeyPressed = function(key) if imState.keyDown == key then imState.keyDown = nil; return true end; return false end,
+  Key_F3 = 572,
   GetClipboardText = function() return imState.clipboard end,
   SetClipboardText = function(s) imState.clipboard = s end,
 }
@@ -201,8 +203,21 @@ fire('onClientPostStartMission', 'levels/test/main.level.json')
 check(#toasts == 1 and toasts[1].msg:find('F3'), 'a toast says the suite loaded')
 perfsuite_main.toggleMenu()
 check(perfsuite_menu.isOpen(), 'toggleMenu opens the menu')
+frames(20)
 perfsuite_main.toggleMenu()
 check(not perfsuite_menu.isOpen(), 'toggleMenu closes it again')
+frames(20)
+imState.keyDown = 572
+frames(1)
+check(perfsuite_menu.isOpen(), 'F3 backup check opens the menu')
+imState.keyDown = 572
+perfsuite_main.toggleMenu()
+frames(1)
+check(perfsuite_menu.isOpen(), 'one F3 press seen twice only toggles once')
+frames(20)
+perfsuite_main.toggleMenu()
+check(not perfsuite_menu.isOpen(), 'and it closes on the next press')
+frames(20)
 frames(5)
 
 -- ---------------------------------------------------------------- 2. LOD presets

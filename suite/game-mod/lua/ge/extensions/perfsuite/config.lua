@@ -22,6 +22,7 @@ M.defaults = {
     uiScale = 1.0,
     tab = 'lod',
     firstRunDone = false,
+    keyFallback = true,     -- also open the menu on F3 through ImGui
   },
   lod = {
     enabled = true,
