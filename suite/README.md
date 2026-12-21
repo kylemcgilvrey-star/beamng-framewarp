@@ -53,7 +53,7 @@ python3 suite/tools/build_mod_zip.py perfsuite.zip
 
 ### Native add-on
 
-Visual Studio 2022 (Desktop C++), CMake 3.20+, and two header checkouts:
+Visual Studio 2022 or newer (Desktop C++), CMake 3.20+, and two header checkouts:
 
 ```
 git clone --depth 1 --branch v6.9.1 https://github.com/crosire/reshade deps/reshade

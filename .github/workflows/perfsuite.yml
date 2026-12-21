@@ -44,7 +44,7 @@ jobs:
           git clone --depth 1 --branch "$RESHADE_TAG" https://github.com/crosire/reshade deps/reshade
           git clone --depth 1 https://github.com/NVIDIA/nvapi deps/nvapi
       - name: Configure
-        run: cmake -S suite/native -B build -G "Visual Studio 17 2022" -A x64 -DRESHADE_DIR="${{ github.workspace }}/deps/reshade" -DNVAPI_DIR="${{ github.workspace }}/deps/nvapi"
+        run: cmake -S suite/native -B build -A x64 -DRESHADE_DIR="${{ github.workspace }}/deps/reshade" -DNVAPI_DIR="${{ github.workspace }}/deps/nvapi"
       - name: Build
         run: cmake --build build --config Release
       - uses: actions/upload-artifact@v4

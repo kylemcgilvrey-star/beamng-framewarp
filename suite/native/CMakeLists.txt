@@ -1,5 +1,5 @@
 # BeamNG Performance Suite native add-on (BNGPerfSuite.addon64), a ReShade add-on.
-# Needs Visual Studio 2022 (MSVC, x64) and two header checkouts:
+# Needs Visual Studio 2022 or newer (MSVC, x64) and two header checkouts:
 #   RESHADE_DIR  https://github.com/crosire/reshade at the release tag the installer ships (include/)
 #   NVAPI_DIR    https://github.com/NVIDIA/nvapi (nvapi.h, amd64/nvapi64.lib, MIT licence)
 cmake_minimum_required(VERSION 3.20)
