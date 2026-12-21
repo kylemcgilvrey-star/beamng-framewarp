@@ -307,6 +307,12 @@ local G = perfsuite_gamesettings
 G.discover()
 check(G.keys.antialias == 'GraphicAntialias' and G.keys.renderScale == 'GraphicRenderScale', 'game settings found by name')
 check(G.isDlssActive() == true, 'DLSS detected as active')
+gameSettings.GraphicAntialias = 4
+check(G.isDlssActive() == nil, 'a number we can\'t read is "can\'t tell", not "off"')
+gameSettings.GraphicAntialias = 'SMAA'
+check(G.isDlssActive() == false, 'another named mode reads as off')
+gameSettings.GraphicAntialias = 'dlss'
+check(G.describe('antialias') == 'GraphicAntialias = dlss', 'raw setting shown for the menu')
 local rs, unit = G.getRenderScale()
 check(near(rs, 1.0) and unit == 'percent', 'render scale read as percent')
 G.setRenderScale(0.5)

@@ -249,8 +249,10 @@ local function tabDlss()
   elseif active == false then
     wrapped('DLSS isn\'t selected in the game. Pick DLSS under Options > Graphics > Anti-aliasing. It needs the Direct3D 12 or Vulkan renderer and an RTX card.', WARN())
   else
-    wrapped('I couldn\'t read the game\'s anti-aliasing setting on this version. Check that DLSS is picked under Options > Graphics.', WARN())
+    wrapped('I can\'t tell from the game\'s setting whether DLSS is picked. If Options > Graphics shows DLSS, it is on.', WARN())
   end
+  local raw = g.describe('antialias')
+  muted(raw and ('Game setting: ' .. raw) or 'Game anti-aliasing setting: not found on this version.')
 
   local scale = g.getRenderScale()
   local canScale = scale ~= nil

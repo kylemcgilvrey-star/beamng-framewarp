@@ -54,10 +54,10 @@ end
 local ACTIONS_FILE = '/lua/ge/extensions/core/input/actions/perfsuite.json'
 local BINDINGS_FILE = '/settings/inputmaps/keyboard_perfsuite.json'
 local ACTIONS = {
-  perfsuite_toggleMenu = { cat = 'perfsuite', order = 0, ctx = 'tlua', isBasic = true,
+  perfsuite_toggleMenu = { cat = 'perfsuite', order = 0, ctx = 'tlua', isBasic = true, actionMap = 'Global',
     onDown = 'local e = perfsuite_main or (extensions and extensions.perfsuite_main); if e then e.toggleMenu() end',
     title = 'Performance Suite menu', desc = 'Open or close the Performance Suite settings menu' },
-  perfsuite_toggleOverlay = { cat = 'perfsuite', order = 1, ctx = 'tlua',
+  perfsuite_toggleOverlay = { cat = 'perfsuite', order = 1, ctx = 'tlua', actionMap = 'Global',
     onDown = 'local e = perfsuite_main or (extensions and extensions.perfsuite_main); if e then e.toggleOverlay() end',
     title = 'Performance Suite overlay', desc = 'Show or hide the FPS and frametime overlay' },
 }

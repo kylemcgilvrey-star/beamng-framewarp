@@ -129,11 +129,23 @@ function M.setSharpness(fraction)
   return M.set('sharpness', fraction)
 end
 
--- True when the game's anti-aliasing setting reads as DLSS.
+-- true when the game's anti-aliasing setting reads as DLSS, false when it clearly reads as
+-- another mode, nil when the value can't be read or isn't recognisable (for example a number).
+local OTHER_MODES = { 'fxaa', 'smaa', 'fsr', 'xess', 'taa', 'off', 'none', 'msaa' }
 function M.isDlssActive()
   local v = M.get('antialias')
   if v == nil then return nil end
-  return tostring(v):lower():find('dlss') ~= nil
+  local s = tostring(v):lower()
+  if s:find('dlss') or s:find('dlaa') or s:find('nvidia') then return true end
+  for _, m in ipairs(OTHER_MODES) do if s:find(m) then return false end end
+  return nil
+end
+
+-- The raw setting, for the menu and diagnostics.
+function M.describe(role)
+  local key = M.keys[role]
+  if not key then return nil end
+  return key .. ' = ' .. tostring(M.get(role))
 end
 
 function M.onExtensionLoaded() U().try('settings discovery', M.discover) end

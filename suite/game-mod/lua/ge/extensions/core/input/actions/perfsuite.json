@@ -6,7 +6,8 @@
     "onDown": "local e = perfsuite_main or (extensions and extensions.perfsuite_main); if e then e.toggleMenu() end",
     "isBasic": true,
     "title": "Performance Suite menu",
-    "desc": "Open or close the Performance Suite settings menu"
+    "desc": "Open or close the Performance Suite settings menu",
+    "actionMap": "Global"
   },
   "perfsuite_toggleOverlay": {
     "cat": "perfsuite",
@@ -14,6 +15,7 @@
     "ctx": "tlua",
     "onDown": "local e = perfsuite_main or (extensions and extensions.perfsuite_main); if e then e.toggleOverlay() end",
     "title": "Performance Suite overlay",
-    "desc": "Show or hide the FPS and frametime overlay"
+    "desc": "Show or hide the FPS and frametime overlay",
+    "actionMap": "Global"
   }
 }
